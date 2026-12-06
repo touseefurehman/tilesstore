@@ -12,7 +12,7 @@ const RISK = {
 export default async function Page() {
   const store = getStore();
   const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);
-  const fc = forecast(sales, products).sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
+  const fc = forecast(sales, products.filter((p) => p.active)).sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
   const count = (r: string) => fc.filter((f) => f.risk === r).length;
   return (
     <>
@@ -22,7 +22,7 @@ export default async function Page() {
         <div className="card kpi"><div className="l">Out / run out &lt; 1 month</div><div className="v" style={{ color: "var(--bad)" }}>{count("out") + count("1m")}</div></div>
         <div className="card kpi"><div className="l">Run out in 1–3 months</div><div className="v" style={{ color: "var(--warn)" }}>{count("3m")}</div></div>
         <div className="card kpi"><div className="l">Run out in 3–6 months</div><div className="v" style={{ color: "var(--blue)" }}>{count("6m")}</div></div>
-        <div className="card kpi"><div className="l">Below minimum level</div><div className="v">{products.filter((p) => p.stock <= p.minStock).length}</div></div>
+        <div className="card kpi"><div className="l">Below minimum level</div><div className="v">{products.filter((p) => p.active && p.stock <= p.minStock).length}</div></div>
       </div>
       <div className="card" style={{ overflowX: "auto" }}>
         <table>
@@ -32,7 +32,7 @@ export default async function Page() {
               const p = f.product, [label, cls] = RISK[f.risk];
               return (
                 <tr key={p.id}>
-                  <td><b>{p.name}</b><br /><small style={{ color: "var(--mute)" }}>{p.sku} · {p.category}</small></td>
+                  <td><Link href={`/manage/products/${p.id}`}><b>{p.name}</b></Link><br /><small style={{ color: "var(--mute)" }}>{p.sku} · {p.category}</small></td>
                   <td className="r"><b>{num(p.stock)}</b> <small>{plural(p.unit)}</small>{p.stock <= p.minStock && <><br /><span className="badge b-bad">Low stock</span></>}</td>
                   <td className="r">{p.minStock}</td>
                   <td className="r">{money(p.costCents)}</td>

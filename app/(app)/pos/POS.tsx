@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { checkout } from "../actions";
+import { checkout } from "@/app/actions";
 import { money } from "@/lib/format";
 import { TAX_RATE, type Product } from "@/lib/types";
 

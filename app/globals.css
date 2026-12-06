@@ -61,3 +61,13 @@ label{font-size:13px;color:var(--mute);display:block;margin-bottom:4px}
 .pill{display:inline-block;background:#ffffff1a;border-radius:99px;padding:4px 12px;font-size:13px;margin:0 6px 6px 0}
 .cmp td:nth-child(n+2),.cmp th:nth-child(n+2){text-align:center}
 .yes{color:var(--ok);font-weight:700}.no{color:var(--bad);font-weight:700}.mid{color:var(--warn);font-weight:700}
+.msg{border-radius:9px;padding:10px 12px;font-size:14px;margin:12px 0 0}.msg.err{background:#fbe3e0;color:#8e2a1f;border:1px solid #f1c3bd}.msg.ok{background:#e3f3ea;color:#22603c;border:1px solid #bfe2cc;margin:0 0 14px}
+form .msg.ok{margin:12px 0 0}
+.btn.danger{background:var(--bad)}.btn.danger:hover{background:#9b2c20}
+.form-narrow{max-width:720px}
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:20px;background:radial-gradient(circle at 30% 20%,#3a2a20,#1a1714 70%)}
+.login-card{width:100%;max-width:380px;padding:30px}
+.login-logo{padding:0 0 14px;font-size:22px}
+.login-form label{margin-top:12px}
+.login-form .btn{width:100%;margin-top:18px;padding:12px}
+.login-error{margin-top:12px;background:#fbe3e0;color:#8e2a1f;border:1px solid #f1c3bd;border-radius:9px;padding:10px 12px;font-size:14px}

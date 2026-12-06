@@ -55,6 +55,7 @@ export function buildSeed(now = new Date()) {
     // a few products are deliberately left low so the alerts have something to show
     stock: KEEP_LOW.has(s.sku) || s.demand < 3 ? s.stock : s.stock * 4,
     minStock: KEEP_LOW.has(s.sku) || s.demand < 3 ? s.min : s.min * 3,
+    active: true,
   }));
 
   const DAYS = 1095;
