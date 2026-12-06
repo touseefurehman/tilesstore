@@ -11,7 +11,7 @@ a{color:inherit;text-decoration:none}
 .side .foot{margin-top:auto;font-size:12px;color:#9a948a;padding:10px}
 .mode{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600;background:#3a342d;color:#f3c9a9}
 .mode.neon{background:#143d2a;color:#9be6bd}
-main{padding:28px 34px;max-width:1280px;width:100%}
+main{padding:28px clamp(24px,2.6vw,56px);width:100%;min-width:0}
 h1{font-size:24px;margin:0 0 4px}
 .sub{color:var(--mute);margin:0 0 22px}
 h2{font-size:16px;margin:0 0 12px}
@@ -89,3 +89,20 @@ main{perspective:1400px}
 .side a{transition:background .15s,color .15s}
 @media (prefers-reduced-motion:reduce){.page-fold,.sk,.skeleton .topbar{animation:none}}
 @media print{.page-fold{animation:none}}
+
+/* ---------- large screens ---------- */
+:root{--z:1}
+.page-fold,.skeleton{max-width:1760px;margin:0 auto}
+.invoice-wrap{max-width:none}
+.card svg[role=img]{display:block;max-height:380px;margin:0 auto}
+@media(min-width:1700px){.pos{grid-template-columns:1fr 440px}.prods{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}}
+/* scale the whole UI up a little on 2K / 4K monitors so text stays readable */
+@media(min-width:2200px){:root{--z:1.12}}
+@media(min-width:2800px){:root{--z:1.3}}
+@media(min-width:3400px){:root{--z:1.5}}
+body{zoom:var(--z)}
+.shell{min-height:calc(100vh / var(--z))}
+.side{height:calc(100vh / var(--z))}
+.login-wrap{min-height:calc(100vh / var(--z))}
+@media(max-width:1000px){.side{height:auto}}
+@media print{body{zoom:1}}
