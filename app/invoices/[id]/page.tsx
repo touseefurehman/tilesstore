@@ -1,0 +1,40 @@
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { getStore } from "@/lib/store";
+import { money, dateShort, plural } from "@/lib/format";
+import { PrintButton } from "./PrintButton";
+
+export const dynamic = "force-dynamic";
+
+export default async function Page({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const store = getStore();
+  const [sale, products] = await Promise.all([store.getSale(+id), store.listProducts()]);
+  if (!sale) notFound();
+  return (
+    <>
+      <div className="row noprint" style={{ maxWidth: 760, margin: "0 auto 14px" }}>
+        <Link className="btn ghost sm" href="/pos">+ New sale</Link>
+        <Link className="btn ghost sm" href="/invoices">All invoices</Link>
+        <PrintButton />
+      </div>
+      <div className="invoice">
+        <div className="row between">
+          <div><div style={{ fontSize: 22, fontWeight: 700 }}>Sample Tile &amp; Stone</div><div style={{ color: "var(--mute)" }}>123 Showroom Way · (555) 010-2030</div></div>
+          <div style={{ textAlign: "right" }}><div style={{ fontSize: 22, fontWeight: 700 }}>INVOICE</div><div>{sale.invoiceNo}</div><div style={{ color: "var(--mute)" }}>{dateShort(sale.createdAt)}</div></div>
+        </div>
+        <p style={{ margin: "22px 0 4px", color: "var(--mute)" }}>Billed to</p><b>{sale.customer}</b>
+        <table style={{ marginTop: 20 }}>
+          <thead><tr><th>Item</th><th className="r">Qty</th><th className="r">Unit price</th><th className="r">Amount</th></tr></thead>
+          <tbody>{sale.items.map((i, k) => { const p = products.find((x) => x.id === i.productId); return <tr key={k}><td>{p?.name}<br /><small style={{ color: "var(--mute)" }}>{p?.sku}</small></td><td className="r">{i.qty} {p ? plural(p.unit) : ""}</td><td className="r">{money(i.unitPriceCents)}</td><td className="r">{money(i.qty * i.unitPriceCents)}</td></tr>; })}</tbody>
+        </table>
+        <div style={{ marginLeft: "auto", width: 260, marginTop: 16 }}>
+          <div className="row between"><span>Subtotal</span><span>{money(sale.subtotalCents)}</span></div>
+          <div className="row between"><span>Sales tax</span><span>{money(sale.taxCents)}</span></div>
+          <div className="row between" style={{ fontWeight: 700, fontSize: 18, marginTop: 6 }}><span>Total paid</span><span>{money(sale.totalCents)}</span></div>
+        </div>
+        <p style={{ marginTop: 28, color: "var(--mute)", fontSize: 13 }}>Paid by card · Clover ref {sale.paymentRef}. Thank you for your business!</p>
+      </div>
+    </>
+  );
+}
