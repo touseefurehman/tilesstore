@@ -71,3 +71,21 @@ form .msg.ok{margin:12px 0 0}
 .login-form label{margin-top:12px}
 .login-form .btn{width:100%;margin-top:18px;padding:12px}
 .login-error{margin-top:12px;background:#fbe3e0;color:#8e2a1f;border:1px solid #f1c3bd;border-radius:9px;padding:10px 12px;font-size:14px}
+/* ---------- page transitions ---------- */
+main{perspective:1400px}
+.page-fold{transform-origin:50% 0;animation:fold-in .5s cubic-bezier(.2,.8,.2,1) both}
+@keyframes fold-in{
+  0%{opacity:0;transform:rotateX(-14deg) translateY(-14px) scaleY(.96);filter:blur(2px)}
+  60%{opacity:1;filter:blur(0)}
+  100%{opacity:1;transform:none;filter:none}
+}
+/* loading skeleton */
+.skeleton .topbar{position:fixed;top:0;left:0;right:0;height:3px;z-index:50;background:linear-gradient(90deg,transparent,var(--brand),#e08a5c,transparent);background-size:50% 100%;background-repeat:no-repeat;animation:topbar 1s ease-in-out infinite}
+@keyframes topbar{from{background-position:-50% 0}to{background-position:150% 0}}
+.sk{border-radius:7px;background:linear-gradient(90deg,#ebe8e1 0%,#f6f4ef 40%,#ebe8e1 80%);background-size:300% 100%;animation:shimmer 1.3s linear infinite}
+@keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+.sk-title{height:26px;width:260px;margin-bottom:10px}.sk-sub{height:14px;width:420px;max-width:80%;margin-bottom:24px}
+.sk-line{height:12px;margin-bottom:10px}.sk-kpi{height:26px;width:70%}.sk-row{height:14px;margin:14px 0}
+.side a{transition:background .15s,color .15s}
+@media (prefers-reduced-motion:reduce){.page-fold,.sk,.skeleton .topbar{animation:none}}
+@media print{.page-fold{animation:none}}
