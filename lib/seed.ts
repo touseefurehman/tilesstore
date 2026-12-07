@@ -1,6 +1,6 @@
 import { plural } from "./format";
-import type { Expense, Product, Sale } from "./types";
-import { TAX_RATE } from "./types";
+import type { Customer, Expense, Product, Sale } from "./types";
+import { TAX_RATE, WALK_IN } from "./types";
 
 // Deterministic PRNG so the demo looks the same every time.
 function mulberry32(a: number) {
@@ -100,7 +100,7 @@ export function buildSeed(now = new Date()) {
       const tax = Math.round(subtotal * TAX_RATE);
       sales.push({
         id: saleId, invoiceNo: `INV-${String(saleId).padStart(5, "0")}`, createdAt: created.toISOString(),
-        customer: CUSTOMERS[Math.floor(rnd() * CUSTOMERS.length)], subtotalCents: subtotal, taxCents: tax,
+        customerId: null, customer: CUSTOMERS[Math.floor(rnd() * CUSTOMERS.length)], subtotalCents: subtotal, taxCents: tax,
         totalCents: subtotal + tax, paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items,
       });
       saleId++;
@@ -133,4 +133,17 @@ export function buildSeed(now = new Date()) {
     }
   }
   return { products, sales, expenses };
+}
+
+/** Creates a customer for every name on the sales and links the sales to them. */
+export function buildCustomers(sales: Sale[]): Customer[] {
+  const byName = new Map<string, Customer>();
+  for (const s of sales) {
+    const key = s.customer.trim().toLowerCase();
+    if (!key || key === WALK_IN.toLowerCase()) continue;
+    let c = byName.get(key);
+    if (!c) byName.set(key, (c = { id: byName.size + 1, name: s.customer.trim(), phone: "", email: "", address: "", notes: "", createdAt: s.createdAt }));
+    s.customerId = c.id;
+  }
+  return [...byName.values()];
 }

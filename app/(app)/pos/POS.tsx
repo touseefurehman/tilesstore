@@ -2,17 +2,18 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { checkout } from "@/app/actions";
+import { CustomerPicker, NO_CUSTOMER, type CustomerOption, type PickedCustomer } from "@/components/CustomerPicker";
 import { money } from "@/lib/format";
 import { TAX_RATE, type Product } from "@/lib/types";
 
 type Phase = "idle" | "sending" | "waiting" | "approved" | "declined";
 
-export function POS({ products }: { products: Product[] }) {
+export function POS({ products, customers, initial }: { products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
   const router = useRouter();
   const [cart, setCart] = useState<Record<number, number>>({});
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
-  const [customer, setCustomer] = useState("");
+  const [customer, setCustomer] = useState<PickedCustomer>(initial ?? NO_CUSTOMER);
   const [phase, setPhase] = useState<Phase>("idle");
   const [decline, setDecline] = useState(false);
   const [err, setErr] = useState("");
@@ -35,7 +36,7 @@ export function POS({ products }: { products: Product[] }) {
     if (decline) { setPhase("declined"); return; }
     setPhase("approved");
     try {
-      const res = await checkout({ customer, paymentRef: "CLV-" + Math.floor(Math.random() * 9e6 + 1e6), lines: lines.map((l) => ({ productId: l.p.id, qty: l.qty })) });
+      const res = await checkout({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, paymentRef: "CLV-" + Math.floor(Math.random() * 9e6 + 1e6), lines: lines.map((l) => ({ productId: l.p.id, qty: l.qty })) });
       await sleep(900);
       router.push(`/invoices/${res.id}`);
     } catch (e) {
@@ -66,8 +67,7 @@ export function POS({ products }: { products: Product[] }) {
         {phase === "idle" || phase === "declined" ? (
           <>
             <h2>Current sale</h2>
-            <label>Customer (optional)</label>
-            <input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Walk-in" />
+            <CustomerPicker customers={customers} value={customer} onChange={setCustomer} />
             <table style={{ marginTop: 10 }}>
               <tbody>
                 {lines.map((l) => (
@@ -89,7 +89,7 @@ export function POS({ products }: { products: Product[] }) {
             <button className="btn" style={{ width: "100%", marginTop: 14 }} disabled={!lines.length} onClick={charge}>Charge {money(total)} on Clover</button>
             <div className="row between" style={{ marginTop: 10 }}>
               <label style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto", marginRight: 6 }} checked={decline} onChange={(e) => setDecline(e.target.checked)} />Demo: simulate decline</label>
-              <button className="btn ghost sm" onClick={() => setCart({})}>Clear</button>
+              <button className="btn ghost sm" onClick={() => { setCart({}); setCustomer(NO_CUSTOMER); }}>Clear</button>
             </div>
           </>
         ) : (

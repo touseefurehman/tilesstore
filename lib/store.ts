@@ -1,8 +1,8 @@
 import "server-only";
 import { neon } from "@neondatabase/serverless";
-import { buildSeed } from "./seed";
-import type { CheckoutInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
-import { TAX_RATE } from "./types";
+import { buildCustomers, buildSeed } from "./seed";
+import type { CheckoutInput, Customer, CustomerInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
+import { TAX_RATE, WALK_IN } from "./types";
 
 export interface Store {
   mode: "demo" | "neon";
@@ -12,6 +12,12 @@ export interface Store {
   listExpenses(): Promise<Expense[]>;
   createSale(input: CheckoutInput): Promise<Sale>;
   addExpense(input: ExpenseInput): Promise<Expense>;
+  listCustomers(): Promise<Customer[]>;
+  getCustomer(id: number): Promise<Customer | null>;
+  createCustomer(input: CustomerInput): Promise<Customer>;
+  updateCustomer(id: number, input: CustomerInput): Promise<void>;
+  /** Only allowed when the customer has no invoices. */
+  deleteCustomer(id: number): Promise<void>;
   // management
   createProduct(input: ProductInput): Promise<Product>;
   updateProduct(id: number, input: ProductInput): Promise<void>;
@@ -28,6 +34,14 @@ export interface Store {
 export class UserError extends Error {}
 
 const SKU_TAKEN = "That SKU is already used by another product.";
+const NAME_TAKEN = "A customer with that name already exists.";
+const HAS_INVOICES = "This customer has invoices, so they can't be deleted.";
+
+/** The typed customer name, or "" for a walk-in. */
+const typedName = (input: CheckoutInput) => {
+  const n = input.customer.trim().replace(/\s+/g, " ");
+  return n.toLowerCase() === WALK_IN.toLowerCase() ? "" : n;
+};
 
 function priceLines(input: CheckoutInput, products: Product[]) {
   const items = input.lines
@@ -46,9 +60,17 @@ function priceLines(input: CheckoutInput, products: Product[]) {
 
 /* ------------------------------ DEMO (memory) ------------------------------ */
 function memoryStore(): Store {
-  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[] };
+  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[] };
   const db = (g.__tiles ??= buildSeed());
   const adj = (g.__adj ??= []);
+  const customers = (g.__customers ??= buildCustomers(db.sales));
+  const cust = (id: number) => { const c = customers.find((x) => x.id === id); if (!c) throw new UserError("Customer not found"); return c; };
+  const byName = (name: string) => customers.find((c) => c.name.toLowerCase() === name.toLowerCase());
+  const addCustomer = (input: CustomerInput) => {
+    const c: Customer = { ...input, id: Math.max(0, ...customers.map((x) => x.id)) + 1, createdAt: new Date().toISOString() };
+    customers.push(c);
+    return c;
+  };
   const prod = (id: number) => { const p = db.products.find((x) => x.id === id); if (!p) throw new UserError("Product not found"); return p; };
   const skuFree = (sku: string, id?: number) => { if (db.products.some((p) => p.sku.toLowerCase() === sku.toLowerCase() && p.id !== id)) throw new UserError(SKU_TAKEN); };
   const logAdj = (productId: number, delta: number, reason: string) =>
@@ -61,14 +83,37 @@ function memoryStore(): Store {
     async listExpenses() { return db.expenses; },
     async createSale(input) {
       const priced = priceLines(input, db.products);
+      const name = typedName(input);
+      let c: Customer | null = null;
+      if (input.customerId) c = cust(input.customerId);
+      else if (name) {
+        c = byName(name) ?? addCustomer({ name, phone: input.customerPhone, email: "", address: "", notes: "" });
+        c.phone ||= input.customerPhone;
+      }
       const id = Math.max(0, ...db.sales.map((s) => s.id)) + 1;
       const sale: Sale = {
         id, invoiceNo: `INV-${String(id).padStart(5, "0")}`, createdAt: new Date().toISOString(),
-        customer: input.customer || "Walk-in", paymentRef: input.paymentRef, ...priced,
+        customerId: c?.id ?? null, customer: c?.name ?? WALK_IN, paymentRef: input.paymentRef, ...priced,
       };
       for (const i of priced.items) db.products.find((p) => p.id === i.productId)!.stock -= i.qty;
       db.sales.push(sale);
       return sale;
+    },
+    async listCustomers() { return customers.map((c) => ({ ...c })); },
+    async getCustomer(id) { const c = customers.find((x) => x.id === id); return c ? { ...c } : null; },
+    async createCustomer(input) {
+      if (byName(input.name)) throw new UserError(NAME_TAKEN);
+      return { ...addCustomer(input) };
+    },
+    async updateCustomer(id, input) {
+      const c = cust(id), same = byName(input.name);
+      if (same && same.id !== id) throw new UserError(NAME_TAKEN);
+      Object.assign(c, input);
+    },
+    async deleteCustomer(id) {
+      const c = cust(id);
+      if (db.sales.some((s) => s.customerId === id)) throw new UserError(HAS_INVOICES);
+      customers.splice(customers.indexOf(c), 1);
     },
     async addExpense(input) {
       const e: Expense = { ...input, id: Math.max(0, ...db.expenses.map((x) => x.id)) + 1 };
@@ -186,16 +231,33 @@ function neonStore(url: string): Store {
       id serial primary key, product_id int not null references products(id), delta int not null,
       reason text not null, created_at timestamptz not null default now())`);
     await q(`create index if not exists stock_adjustments_product on stock_adjustments(product_id)`);
+    await q(`create table if not exists customers (
+      id serial primary key, name text not null, phone text not null default '', email text not null default '',
+      address text not null default '', notes text not null default '', created_at timestamptz not null default now())`);
+    await q(`create unique index if not exists customers_name on customers(lower(name))`);
+    await q(`alter table sales add column if not exists customer_id int references customers(id)`);
+    await q(`create index if not exists sales_customer on sales(customer_id)`);
+    // Sales made before customers existed only have a name: create those customers and link the invoices.
+    await q(`insert into customers(name, created_at)
+      select distinct on (lower(trim(customer))) trim(customer), created_at from sales
+      where customer_id is null and lower(trim(customer)) not in ('', 'walk-in')
+      order by lower(trim(customer)), created_at on conflict do nothing`);
+    await q(`update sales s set customer_id = c.id from customers c
+      where s.customer_id is null and lower(trim(s.customer)) = lower(c.name) and lower(trim(s.customer)) <> 'walk-in'`);
   });
   const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505";
 
   type ProductRow = { id: number; sku: string; name: string; category: string; unit: string; cost_cents: number; price_cents: number; stock: number; min_stock: number; active: boolean };
-  type SaleRow = { id: number; invoice_no: string; created_at: string; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; payment_ref: string; items: Sale["items"] | null };
+  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; payment_ref: string; items: Sale["items"] | null };
   const mapProduct = (r: ProductRow): Product => ({ id: r.id, sku: r.sku, name: r.name, category: r.category, unit: r.unit, costCents: r.cost_cents, priceCents: r.price_cents, stock: r.stock, minStock: r.min_stock, active: r.active });
-  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, paymentRef: r.payment_ref, items: r.items ?? [] });
-  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.payment_ref,
+  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, paymentRef: r.payment_ref, items: r.items ?? [] });
+  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.payment_ref,
     coalesce((select json_agg(json_build_object('productId', i.product_id, 'qty', i.qty, 'unitPriceCents', i.unit_price_cents, 'unitCostCents', i.unit_cost_cents)) from sale_items i where i.sale_id = s.id), '[]'::json) items
     from sales s`;
+
+  type CustomerRow = { id: number; name: string; phone: string; email: string; address: string; notes: string; created_at: string };
+  const mapCustomer = (r: CustomerRow): Customer => ({ id: r.id, name: r.name, phone: r.phone, email: r.email, address: r.address, notes: r.notes, createdAt: r.created_at });
+  const CUSTOMER_COLS = `id, name, phone, email, address, notes, to_char(created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at`;
 
   const self: Store = {
     mode: "neon",
@@ -211,19 +273,48 @@ function neonStore(url: string): Store {
     async createSale(input) {
       await ready;
       const priced = priceLines(input, await self.listProducts());
-      // One atomic statement: insert sale, insert lines, deduct stock.
+      const picked = input.customerId ? await self.getCustomer(input.customerId) : null;
+      if (input.customerId && !picked) throw new UserError("Customer not found");
+      // One atomic statement: find or add the customer, insert sale, insert lines, deduct stock.
       const rows = await q<{ id: number }>(
         `with n as (select nextval('sales_id_seq') id),
-         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref)
-                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), $1, $2, $3, $4, $5 from n returning id),
+         cust as (insert into customers(name, phone) select $11::text, $12::text where $10::int is null and $11::text <> ''
+                  on conflict (lower(name)) do update set phone = case when customers.phone = '' then excluded.phone else customers.phone end
+                  returning id, name),
+         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id)
+                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)) from n returning id),
          li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents)
                 select ins.id, x.pid, x.q, x.pr, x.c from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[]) as x(pid,q,pr,c) returning product_id, qty),
          upd as (update products p set stock = p.stock - li.qty from li where p.id = li.product_id returning p.id)
          select id from ins`,
-        [input.customer || "Walk-in", priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
-         priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents)],
+        [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
+         priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
+         picked?.id ?? null, typedName(input), input.customerPhone],
       );
       return (await self.getSale(rows[0].id))!;
+    },
+    async listCustomers() { await ready; return (await q<CustomerRow>(`select ${CUSTOMER_COLS} from customers order by id`)).map(mapCustomer); },
+    async getCustomer(id) { await ready; const r = await q<CustomerRow>(`select ${CUSTOMER_COLS} from customers where id = $1`, [id]); return r[0] ? mapCustomer(r[0]) : null; },
+    async createCustomer(input) {
+      await ready;
+      try {
+        const r = await q<CustomerRow>(`insert into customers(name, phone, email, address, notes) values ($1,$2,$3,$4,$5) returning ${CUSTOMER_COLS}`,
+          [input.name, input.phone, input.email, input.address, input.notes]);
+        return mapCustomer(r[0]);
+      } catch (e) { if (isUnique(e)) throw new UserError(NAME_TAKEN); throw e; }
+    },
+    async updateCustomer(id, input) {
+      await ready;
+      try {
+        const r = await q(`update customers set name=$2, phone=$3, email=$4, address=$5, notes=$6 where id=$1 returning id`,
+          [id, input.name, input.phone, input.email, input.address, input.notes]);
+        if (!r.length) throw new UserError("Customer not found");
+      } catch (e) { if (isUnique(e)) throw new UserError(NAME_TAKEN); throw e; }
+    },
+    async deleteCustomer(id) {
+      await ready;
+      const r = await q(`delete from customers where id=$1 and not exists(select 1 from sales where customer_id=$1) returning id`, [id]);
+      if (!r.length) throw new UserError((await self.getCustomer(id)) ? HAS_INVOICES : "Customer not found");
     },
     async addExpense(input) {
       await ready;

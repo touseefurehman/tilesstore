@@ -11,11 +11,13 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   const store = getStore();
   const [sale, products] = await Promise.all([store.getSale(+id), store.listProducts()]);
   if (!sale) notFound();
+  const customer = sale.customerId ? await store.getCustomer(sale.customerId) : null;
   return (
     <>
       <div className="row noprint" style={{ maxWidth: 760, margin: "0 auto 14px" }}>
         <Link className="btn ghost sm" href="/pos">+ New sale</Link>
         <Link className="btn ghost sm" href="/invoices">All invoices</Link>
+        {customer && <Link className="btn ghost sm" href={`/customers/${customer.id}`}>Customer history</Link>}
         <PrintButton />
       </div>
       <div className="invoice">
@@ -24,6 +26,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
           <div style={{ textAlign: "right" }}><div style={{ fontSize: 22, fontWeight: 700 }}>INVOICE</div><div>{sale.invoiceNo}</div><div style={{ color: "var(--mute)" }}>{dateShort(sale.createdAt)}</div></div>
         </div>
         <p style={{ margin: "22px 0 4px", color: "var(--mute)" }}>Billed to</p><b>{sale.customer}</b>
+        {customer && [customer.address, customer.phone, customer.email].filter(Boolean).map((t) => <div key={t} style={{ color: "var(--mute)", whiteSpace: "pre-line" }}>{t}</div>)}
         <table style={{ marginTop: 20 }}>
           <thead><tr><th>Item</th><th className="r">Qty</th><th className="r">Unit price</th><th className="r">Amount</th></tr></thead>
           <tbody>{sale.items.map((i, k) => { const p = products.find((x) => x.id === i.productId); return <tr key={k}><td>{p?.name}<br /><small style={{ color: "var(--mute)" }}>{p?.sku}</small></td><td className="r">{i.qty} {p ? plural(p.unit) : ""}</td><td className="r">{money(i.unitPriceCents)}</td><td className="r">{money(i.qty * i.unitPriceCents)}</td></tr>; })}</tbody>

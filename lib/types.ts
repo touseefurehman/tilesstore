@@ -30,11 +30,27 @@ export type SaleItem = {
   unitCostCents: number;
 };
 
+export type Customer = {
+  id: number;
+  name: string; // unique, ignoring case
+  phone: string;
+  email: string;
+  address: string;
+  notes: string;
+  createdAt: string; // ISO
+};
+
+export type CustomerInput = Omit<Customer, "id" | "createdAt">;
+
+/** Name used on sales that aren't linked to a customer record. */
+export const WALK_IN = "Walk-in";
+
 export type Sale = {
   id: number;
   invoiceNo: string;
   createdAt: string; // ISO
-  customer: string;
+  customerId: number | null; // null = walk-in
+  customer: string; // name as printed on the invoice
   subtotalCents: number;
   taxCents: number;
   totalCents: number;
@@ -55,7 +71,9 @@ export type Expense = {
 };
 
 export type CheckoutInput = {
-  customer: string;
+  customerId: number | null; // an existing customer, or…
+  customer: string; // …a name: matched to an existing customer or saved as a new one. Empty = walk-in
+  customerPhone: string;
   paymentRef: string;
   lines: { productId: number; qty: number }[];
 };

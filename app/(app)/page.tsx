@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { getStore } from "@/lib/store";
-import { buckets, forecast, productStats, expenseTotals } from "@/lib/analytics";
+import { buckets, forecast, bestSellers, expenseTotals } from "@/lib/analytics";
 import { money0, num, plural } from "@/lib/format";
 import { ComboChart } from "@/components/Charts";
+import BestSellersCard from "@/components/BestSellersCard";
+import RunOutCard, { type RunOutItem } from "@/components/RunOutCard";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +16,12 @@ export default async function Dashboard() {
   const cur = months[months.length - 1], prev = months[months.length - 2];
   const delta = prev.revenue ? ((cur.revenue - prev.revenue) / prev.revenue) * 100 : 0;
   const low = products.filter((p) => p.stock <= p.minStock);
-  const fc = forecast(sales, products.filter((p) => p.active), now).filter((f) => f.risk === "1m" || f.risk === "out").sort((a, b) => (a.daysLeft ?? 999) - (b.daysLeft ?? 999));
-  const top = productStats(sales, products, +new Date(now.getFullYear(), now.getMonth() - 2, 1), +now).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
+  const runOut = forecast(sales, products.filter((p) => p.active), now)
+    .map((f) => ({ id: f.product.id, name: f.product.name, daysLeft: f.product.stock <= 0 ? 0 : f.daysLeft }))
+    .filter((f): f is RunOutItem => f.daysLeft !== null)
+    .sort((a, b) => a.daysLeft - b.daysLeft);
+  const lastDays = (n: number) => bestSellers(sales, products, +now - n * 86400000, +now);
+  const top = { week: lastDays(7), month: lastDays(30), quarter: lastDays(90) };
   const ex = expenseTotals(expenses, now);
   const yr = months.reduce((a, b) => ({ revenue: a.revenue + b.revenue, profit: a.profit + b.profit }), { revenue: 0, profit: 0 });
   const net = yr.profit - ex.op;
@@ -46,21 +52,8 @@ export default async function Dashboard() {
         </div>
       </div>
       <div className="grid g2" style={{ marginTop: 16 }}>
-        <div className="card">
-          <h2>Will run out within a month</h2>
-          <ul className="list">
-            {fc.slice(0, 6).map((f) => (
-              <li key={f.product.id}><span>{f.product.name}</span><span className="badge b-warn">{f.daysLeft !== null ? `~${Math.max(0, Math.round(f.daysLeft))} days left` : "out"}</span></li>
-            ))}
-            {!fc.length && <li>Nothing at risk in the next 30 days.</li>}
-          </ul>
-        </div>
-        <div className="card">
-          <h2>Best sellers — last 3 months</h2>
-          <ul className="list">
-            {top.map((t) => <li key={t.product.id}><span>{t.product.name}</span><span><b>{money0(t.revenue)}</b> <small style={{ color: "var(--mute)" }}>{num(t.units)} {plural(t.product.unit)}</small></span></li>)}
-          </ul>
-        </div>
+        <RunOutCard items={runOut} />
+        <BestSellersCard presets={top} />
       </div>
     </>
   );

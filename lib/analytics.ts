@@ -132,3 +132,14 @@ export function expenseTotals(expenses: Expense[], now = new Date()) {
   }
   return { inv, op };
 }
+
+export type BestSeller = { id: number; name: string; unit: string; units: number; revenue: number };
+
+/** Top 5 products by revenue sold in [from, to). */
+export function bestSellers(sales: Sale[], products: Product[], from: number, to: number): BestSeller[] {
+  return productStats(sales, products, from, to)
+    .filter((s) => s.units > 0)
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 5)
+    .map((s) => ({ id: s.product.id, name: s.product.name, unit: s.product.unit, units: s.units, revenue: s.revenue }));
+}

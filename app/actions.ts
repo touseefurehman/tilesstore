@@ -1,9 +1,10 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { bestSellers, type BestSeller } from "@/lib/analytics";
 import { requireUser } from "@/lib/auth";
 import { getStore, UserError } from "@/lib/store";
-import type { CheckoutInput, ExpenseInput, ProductInput } from "@/lib/types";
+import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -59,7 +60,9 @@ export async function checkout(input: CheckoutInput) {
   const lines = (input.lines ?? []).map((l) => ({ productId: id(l.productId), qty: Number(l.qty) }));
   if (lines.some((l) => !Number.isInteger(l.qty) || l.qty < 0 || l.qty > 100_000)) throw new Error("Bad quantity");
   const sale = await getStore().createSale({
+    customerId: input.customerId ? id(input.customerId) : null,
     customer: String(input.customer ?? "").slice(0, 200),
+    customerPhone: String(input.customerPhone ?? "").trim().slice(0, 40),
     paymentRef: String(input.paymentRef ?? "").slice(0, 200),
     lines,
   });
@@ -196,4 +199,47 @@ export async function deleteExpense(_: FormState, f: FormData): Promise<FormStat
   });
   if (r.error) return r;
   redirect("/expenses?deleted=1");
+}
+
+/* ------------------------------ customers ------------------------------ */
+function customerInput(f: FormData): CustomerInput {
+  const name = str(f, "name", "Name").replace(/\s+/g, " ");
+  if (name.toLowerCase() === WALK_IN.toLowerCase()) throw new Invalid(`"${WALK_IN}" is reserved for sales without a customer.`);
+  return { name, phone: optStr(f, "phone", 40), email: optStr(f, "email", 200), address: optStr(f, "address"), notes: optStr(f, "notes", 2000) };
+}
+
+export async function createCustomer(_: FormState, f: FormData): Promise<FormState> {
+  let newId = 0;
+  const r = await guarded(async () => {
+    newId = (await getStore().createCustomer(customerInput(f))).id;
+    refresh();
+  });
+  if (r.error) return r;
+  redirect(`/customers/${newId}?saved=1`);
+}
+
+export async function updateCustomer(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().updateCustomer(id(f.get("id")), customerInput(f));
+    refresh();
+    return { ok: "Saved." };
+  });
+}
+
+export async function deleteCustomer(_: FormState, f: FormData): Promise<FormState> {
+  const r = await guarded(async () => {
+    await getStore().deleteCustomer(id(f.get("id")));
+    refresh();
+  });
+  if (r.error) return r;
+  redirect("/customers?deleted=1");
+}
+
+/* ------------------------------- dashboard ------------------------------- */
+export async function bestSellersBetween(from: number, to: number): Promise<BestSeller[]> {
+  await requireUser();
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return [];
+  const store = getStore();
+  const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);
+  return bestSellers(sales, products, from, to);
 }

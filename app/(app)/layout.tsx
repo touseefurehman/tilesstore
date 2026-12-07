@@ -10,6 +10,7 @@ const links = [
   ["/reports", "Reports"],
   ["/expenses", "Expenses"],
   ["/invoices", "Invoices"],
+  ["/customers", "Customers"],
   ["/manage/products", "Manage Products"],
   ["/proposal", "Why this stack"],
 ] as const;
