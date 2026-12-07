@@ -5,7 +5,9 @@ import { bestSellers, type BestSeller } from "@/lib/analytics";
 import { validDiscount } from "@/lib/discount";
 import { requireUser } from "@/lib/auth";
 import { getStore, UserError } from "@/lib/store";
-import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
+import { PROVINCES } from "@/lib/tax";
+import { validTimezone } from "@/lib/settings";
+import { isPaymentMethod, WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -56,20 +58,25 @@ async function guarded(fn: () => Promise<FormState | void>): Promise<FormState> 
 const refresh = () => revalidatePath("/", "layout");
 
 /* ------------------------------ sales / expenses ------------------------------ */
-export async function checkout(input: CheckoutInput) {
-  await requireUser();
-  const lines = (input.lines ?? []).map((l) => ({ productId: id(l.productId), qty: Number(l.qty), discount: l.discount ? { kind: l.discount.kind, value: Number(l.discount.value) } : undefined }));
-  if (lines.some((l) => !Number.isInteger(l.qty) || l.qty < 0 || l.qty > 100_000)) throw new Error("Bad quantity");
-  if (lines.some((l) => l.discount && !validDiscount(l.discount))) throw new Error("Bad discount");
-  const sale = await getStore().createSale({
-    customerId: input.customerId ? id(input.customerId) : null,
-    customer: String(input.customer ?? "").slice(0, 200),
-    customerPhone: String(input.customerPhone ?? "").trim().slice(0, 40),
-    paymentRef: String(input.paymentRef ?? "").slice(0, 200),
-    lines,
+export async function checkout(input: CheckoutInput): Promise<{ id?: number; error?: string }> {
+  let saleId = 0;
+  const r = await guarded(async () => {
+    const lines = (input.lines ?? []).map((l) => ({ productId: id(l.productId), qty: Number(l.qty), discount: l.discount ? { kind: l.discount.kind, value: Number(l.discount.value) } : undefined }));
+    if (lines.some((l) => !Number.isInteger(l.qty) || l.qty < 0 || l.qty > 100_000)) throw new Invalid("Bad quantity.");
+    if (lines.some((l) => l.discount && !validDiscount(l.discount))) throw new Invalid("Bad discount.");
+    if (!isPaymentMethod(input.paymentMethod)) throw new Invalid("Choose how the customer paid.");
+    const sale = await getStore().createSale({
+      customerId: input.customerId ? id(input.customerId) : null,
+      customer: String(input.customer ?? "").slice(0, 200),
+      customerPhone: String(input.customerPhone ?? "").trim().slice(0, 40),
+      paymentMethod: input.paymentMethod,
+      paymentRef: String(input.paymentRef ?? "").trim().slice(0, 100),
+      lines,
+    });
+    saleId = sale.id;
+    refresh();
   });
-  refresh();
-  return { id: sale.id, invoiceNo: sale.invoiceNo };
+  return r.error ? { error: r.error } : { id: saleId };
 }
 
 export async function saveExpense(input: ExpenseInput) {
@@ -84,28 +91,6 @@ export async function saveExpense(input: ExpenseInput) {
     description: String(input.description).slice(0, 500),
   });
   refresh();
-}
-
-/**
- * DEMO ONLY: pretends to read a receipt. In the real build this sends the image/PDF to a
- * vision model (e.g. Claude) with a JSON schema and returns vendor, date, total and line items.
- */
-export async function scanReceipt(fileName: string, size: number) {
-  await requireUser();
-  await new Promise((r) => setTimeout(r, 1400));
-  const vendors = ["Apex Ceramics", "StoneSource Co.", "City Power & Light", "Home Depot", "Hartley Insurance"];
-  const h = [...String(fileName).slice(0, 200)].reduce((a, c) => a + c.charCodeAt(0), Number(size) || 0);
-  const vendor = vendors[h % vendors.length];
-  const operating = ["City Power & Light", "Hartley Insurance"].includes(vendor);
-  return {
-    vendor,
-    date: new Date().toISOString().slice(0, 10),
-    amountCents: 25000 + (h % 90) * 1375,
-    kind: (operating ? "operating" : "inventory") as "operating" | "inventory",
-    category: operating ? (vendor.startsWith("City") ? "Utilities" : "Insurance") : "Inventory purchase",
-    description: `Scanned from ${fileName}`,
-    confidence: 0.94,
-  };
 }
 
 /* ------------------------------ product management ------------------------------ */
@@ -244,4 +229,43 @@ export async function bestSellersBetween(from: number, to: number): Promise<Best
   const store = getStore();
   const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);
   return bestSellers(sales, products, from, to);
+}
+
+/* ------------------------------- settings ------------------------------- */
+export async function saveSettings(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    const taxes = [0, 1].flatMap((i) => {
+      const name = optStr(f, `taxName${i}`, 20), pct = optStr(f, `taxPct${i}`, 10);
+      if (!name && !Number(pct)) return [];
+      if (!name || !pct || !(Number(pct) >= 0 && Number(pct) <= 30)) throw new Invalid("Give each tax a name and a rate between 0 and 30 percent.");
+      return [{ name, pct: Number(pct) }];
+    });
+    if (taxes.length === 2 && taxes[0].name === taxes[1].name) throw new Invalid("The two taxes need different names.");
+    const province = str(f, "province", "Province", 2);
+    if (!Object.hasOwn(PROVINCES, province)) throw new Invalid("Choose a province.");
+    const timezone = str(f, "timezone", "Time zone", 80);
+    if (!validTimezone(timezone)) throw new Invalid("Choose a time zone from the list.");
+    await getStore().saveSettings({
+      businessName: str(f, "businessName", "Business name", 120), address: optStr(f, "address"), phone: optStr(f, "phone", 40),
+      email: optStr(f, "email", 200), invoiceNote: optStr(f, "invoiceNote"), taxNumber: optStr(f, "taxNumber", 120), province, taxes, timezone,
+    });
+    refresh();
+    return { ok: "Settings saved." };
+  });
+}
+
+export async function startFresh(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    if (String(f.get("confirm") ?? "").trim() !== "DELETE") throw new Invalid("Type DELETE in capitals to confirm.");
+    await getStore().startFresh(f.get("products") === "1");
+    refresh();
+    return { ok: "Sample data cleared." };
+  });
+}
+
+export async function keepData(): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().saveSettings({ live: true });
+    refresh();
+  });
 }

@@ -1,6 +1,8 @@
 import { getStore } from "@/lib/store";
 import { forecast } from "@/lib/analytics";
 import { money, num, dateShort, plural } from "@/lib/format";
+import { Filters } from "@/components/Filters";
+import { filterForecast, flat } from "@/lib/filters";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -9,11 +11,14 @@ const RISK = {
   out: ["Out of stock", "b-bad"], "1m": ["Runs out < 1 month", "b-bad"], "3m": ["Runs out < 3 months", "b-warn"], "6m": ["Runs out < 6 months", "b-blue"], ok: ["OK for 6+ months", "b-ok"],
 } as const;
 
-export default async function Page() {
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const params = flat(await searchParams);
   const store = getStore();
   const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);
-  const fc = forecast(sales, products.filter((p) => p.active)).sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999));
-  const count = (r: string) => fc.filter((f) => f.risk === r).length;
+  const active = products.filter((p) => p.active);
+  const all = forecast(sales, active);
+  const fc = filterForecast(all, params);
+  const count = (r: string) => all.filter((f) => f.risk === r).length;
   return (
     <>
       <h1>Inventory & Forecast</h1>
@@ -24,7 +29,13 @@ export default async function Page() {
         <div className="card kpi"><div className="l">Run out in 3–6 months</div><div className="v" style={{ color: "var(--blue)" }}>{count("6m")}</div></div>
         <div className="card kpi"><div className="l">Below minimum level</div><div className="v">{products.filter((p) => p.active && p.stock <= p.minStock).length}</div></div>
       </div>
-      <div className="card" style={{ overflowX: "auto" }}>
+      <Filters action="/inventory" params={params} exportKind="inventory" fields={[
+        { type: "search", name: "q", label: "Product or SKU" },
+        { type: "select", name: "cat", label: "Category", any: "All categories", options: [...new Set(active.map((p) => p.category))].sort().map((c) => [c, c]) },
+        { type: "select", name: "status", label: "Status", any: "All", options: [["low", "Below minimum"], ["reorder", "Needs reordering"], ...Object.entries(RISK).map(([k, [l]]): [string, string] => [k, l]), ["idle", "Not selling"]] },
+        { type: "select", name: "sort", label: "Sort by", options: [["soon", "Runs out soonest"], ["name", "Name A–Z"], ["stock", "Lowest stock"], ["fast", "Fastest selling"], ["order", "Largest order"], ["margin", "Highest profit per unit"]] },
+      ]} />
+      <div className="card table-card">
         <table>
           <thead><tr><th>Product</th><th className="r">In stock</th><th className="r">Min</th><th className="r">Cost</th><th className="r">Price</th><th className="r">Profit / unit</th><th className="r">Avg / day</th><th className="r">Need 1 / 3 / 6 mo</th><th>Forecast</th><th>Est. run-out</th><th className="r">Suggested order</th></tr></thead>
           <tbody>
@@ -37,7 +48,7 @@ export default async function Page() {
                   <td className="r">{p.minStock}</td>
                   <td className="r">{money(p.costCents)}</td>
                   <td className="r">{money(p.priceCents)}</td>
-                  <td className="r">{money(p.priceCents - p.costCents)} <small style={{ color: "var(--mute)" }}>({(((p.priceCents - p.costCents) / p.priceCents) * 100).toFixed(0)}%)</small></td>
+                  <td className="r">{money(p.priceCents - p.costCents)} <small style={{ color: "var(--mute)" }}>({(p.priceCents ? ((p.priceCents - p.costCents) / p.priceCents) * 100 : 0).toFixed(0)}%)</small></td>
                   <td className="r">{f.perDay.toFixed(1)}</td>
                   <td className="r">{Math.round(f.need30)} / {Math.round(f.need90)} / {Math.round(f.need180)}</td>
                   <td><span className={`badge ${cls}`}>{label}</span></td>
@@ -46,6 +57,7 @@ export default async function Page() {
                 </tr>
               );
             })}
+            {!fc.length && <tr><td colSpan={11} className="empty">No products match these filters.</td></tr>}
           </tbody>
         </table>
       </div>

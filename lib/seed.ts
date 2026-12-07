@@ -1,8 +1,9 @@
 import { plural } from "./format";
 import type { Customer, Expense, Product, Sale } from "./types";
-import { TAX_RATE, WALK_IN } from "./types";
+import { WALK_IN } from "./types";
 
-// Deterministic PRNG so the demo looks the same every time.
+// Sample data for local development only (never used in production).
+// Deterministic PRNG so it looks the same every time.
 function mulberry32(a: number) {
   return () => {
     a |= 0; a = (a + 0x6d2b79f5) | 0;
@@ -98,11 +99,11 @@ export function buildSeed(now = new Date()) {
       }
       if (!items.length) continue;
       const subtotal = items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);
-      const tax = Math.round(subtotal * TAX_RATE);
+      const tax = Math.round(subtotal * 0.08);
       sales.push({
         id: saleId, invoiceNo: `INV-${String(saleId).padStart(5, "0")}`, createdAt: created.toISOString(),
-        customerId: null, customer: CUSTOMERS[Math.floor(rnd() * CUSTOMERS.length)], subtotalCents: subtotal, taxCents: tax,
-        totalCents: subtotal + tax, paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items,
+        customerId: null, customer: CUSTOMERS[Math.floor(rnd() * CUSTOMERS.length)], subtotalCents: subtotal, taxCents: tax, taxes: [{ name: "Sales tax", pct: 8, cents: tax }],
+        totalCents: subtotal + tax, paymentMethod: "card", paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items,
       });
       saleId++;
     }

@@ -1,34 +1,42 @@
 import Link from "next/link";
 import { getStore } from "@/lib/store";
+import { Filters } from "@/components/Filters";
+import { flat } from "@/lib/filters";
+import type { Product } from "@/lib/types";
 import { money, num, plural } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-type SP = { q?: string; show?: string; cat?: string; deleted?: string };
-
-export default async function Page({ searchParams }: { searchParams: Promise<SP> }) {
-  const sp = await searchParams;
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { deleted, ...sp } = flat(await searchParams);
   const all = await getStore().listProducts();
   const show = sp.show === "archived" ? "archived" : sp.show === "all" ? "all" : "active";
   const q = (sp.q ?? "").trim().toLowerCase();
   const categories = [...new Set(all.map((p) => p.category))].sort();
+  const margin = (p: Product) => (p.priceCents ? (p.priceCents - p.costCents) / p.priceCents : 0);
+  const order: Record<string, (a: Product, b: Product) => number> = {
+    cat: (a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name), name: (a, b) => a.name.localeCompare(b.name),
+    stock: (a, b) => a.stock - b.stock, price: (a, b) => b.priceCents - a.priceCents, margin: (a, b) => margin(b) - margin(a),
+  };
   const list = all
     .filter((p) => (show === "all" ? true : show === "archived" ? !p.active : p.active))
     .filter((p) => !sp.cat || p.category === sp.cat)
     .filter((p) => !q || `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(q))
-    .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+    .filter((p) => !sp.stock || (sp.stock === "out" ? p.stock <= 0 : (sp.stock === "low") === p.stock <= p.minStock))
+    .sort(order[sp.sort] ?? order.cat);
   const tab = (v: string, label: string) => {
-    const u = new URLSearchParams({ ...(sp.q ? { q: sp.q } : {}), ...(sp.cat ? { cat: sp.cat } : {}), ...(v !== "active" ? { show: v } : {}) });
+    const { show: _, ...rest } = sp;
+    const u = new URLSearchParams({ ...rest, ...(v !== "active" ? { show: v } : {}) });
     return <Link className={show === v ? "on" : ""} href={`/manage/products${u.size ? `?${u}` : ""}`}>{label}</Link>;
   };
   const stockValue = all.filter((p) => p.active).reduce((a, p) => a + p.stock * p.costCents, 0);
 
   return (
     <>
-      {sp.deleted && <div className="msg ok">Product deleted.</div>}
+      {deleted && <div className="msg ok">Product deleted.</div>}
       <div className="row between wrap">
         <div>
-          <h1>Manage Products</h1>
+          <h1>Products</h1>
           <p className="sub">Add, edit, re-price, adjust stock and archive the products you sell.</p>
         </div>
         <Link className="btn" href="/manage/products/new">+ Add product</Link>
@@ -41,18 +49,15 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
         <div className="card kpi"><div className="l">Stock value (at cost)</div><div className="v">{money(stockValue)}</div></div>
       </div>
 
-      <div className="card" style={{ overflowX: "auto" }}>
+      <Filters action="/manage/products" params={sp} keep={["show"]} fields={[
+        { type: "search", name: "q", label: "Name or SKU" },
+        { type: "select", name: "cat", label: "Category", any: "All categories", options: categories.map((c) => [c, c]) },
+        { type: "select", name: "stock", label: "Stock", any: "Any level", options: [["low", "Low stock"], ["out", "Out of stock"], ["ok", "Above minimum"]] },
+        { type: "select", name: "sort", label: "Sort by", options: [["cat", "Category"], ["name", "Name A–Z"], ["stock", "Lowest stock"], ["price", "Highest price"], ["margin", "Highest margin"]] },
+      ]} />
+      <div className="card table-card">
         <div className="row between wrap" style={{ marginBottom: 12 }}>
           <div className="tabs" style={{ margin: 0 }}>{tab("active", "Active")}{tab("archived", "Archived")}{tab("all", "All")}</div>
-          <form className="row wrap" method="get">
-            {show !== "active" && <input type="hidden" name="show" value={show} />}
-            <select name="cat" defaultValue={sp.cat ?? ""} style={{ width: 180 }}>
-              <option value="">All categories</option>
-              {categories.map((c) => <option key={c}>{c}</option>)}
-            </select>
-            <input name="q" placeholder="Search name or SKU" defaultValue={sp.q} style={{ width: 220 }} />
-            <button className="btn ghost">Filter</button>
-          </form>
         </div>
         <table>
           <thead><tr><th>Product</th><th>Category</th><th className="r">Stock</th><th className="r">Min</th><th className="r">Cost</th><th className="r">Price</th><th className="r">Margin</th><th>Status</th><th></th></tr></thead>

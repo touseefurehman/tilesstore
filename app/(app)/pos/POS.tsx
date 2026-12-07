@@ -6,7 +6,8 @@ import { CustomerPicker, NO_CUSTOMER, type CustomerOption, type PickedCustomer }
 import { Keypad } from "@/components/Keypad";
 import { discounted, type Discount } from "@/lib/discount";
 import { money } from "@/lib/format";
-import { TAX_RATE, type Product } from "@/lib/types";
+import { taxLines, type Tax } from "@/lib/tax";
+import { PAYMENT_METHODS, type PaymentMethod, type Product } from "@/lib/types";
 
 type Line = { qty: number; discount?: Discount };
 type Mode = "qty" | Discount["kind"];
@@ -14,17 +15,16 @@ type Mode = "qty" | Discount["kind"];
 type Pad = { id: number; mode: Mode; text: string; fresh: boolean; typed: boolean; note: string };
 const MODES: [Mode, string][] = [["qty", "Quantity"], ["pct", "% off"], ["amt", "$ off each"]];
 
-type Phase = "idle" | "sending" | "waiting" | "approved" | "declined";
-
-export function POS({ products, customers, initial }: { products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
+export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
   const router = useRouter();
   const [cart, setCart] = useState<Record<number, Line>>({});
   const [pad, setPad] = useState<Pad | null>(null);
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
   const [customer, setCustomer] = useState<PickedCustomer>(initial ?? NO_CUSTOMER);
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [decline, setDecline] = useState(false);
+  const [pay, setPay] = useState<PaymentMethod>("card");
+  const [payRef, setPayRef] = useState("");
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const cats = ["All", ...Array.from(new Set(products.map((p) => p.category)))];
@@ -33,8 +33,8 @@ export function POS({ products, customers, initial }: { products: Product[]; cus
   const subtotal = lines.reduce((a, l) => a + l.qty * l.unit, 0);
   const saved = lines.reduce((a, l) => a + l.qty * (l.p.priceCents - l.unit), 0);
   const editing = pad && lines.find((l) => l.p.id === pad.id);
-  const tax = Math.round(subtotal * TAX_RATE);
-  const total = subtotal + tax;
+  const taxed = taxLines(subtotal, taxes);
+  const total = subtotal + taxed.reduce((a, t) => a + t.cents, 0);
 
   const update = (id: number, change: Partial<Line>) => setCart((c) => ({ ...c, [id]: { ...c[id], ...change } }));
   const remove = (id: number) => { setCart(({ [id]: _, ...rest }) => rest); setPad((x) => (x?.id === id ? null : x)); };
@@ -74,20 +74,16 @@ export function POS({ products, customers, initial }: { products: Product[]; cus
     setPad({ ...pad, text, note, fresh: false, typed: true });
   }
 
-  async function charge() {
-    closePad(); setErr(""); setPhase("sending");
-    await sleep(900);                 // → POST to Clover (simulated)
-    setPhase("waiting");
-    await sleep(2600);                // customer taps / inserts card
-    if (decline) { setPhase("declined"); return; }
-    setPhase("approved");
+  async function complete() {
+    closePad(); setErr(""); setBusy(true);
     try {
-      const res = await checkout({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, paymentRef: "CLV-" + Math.floor(Math.random() * 9e6 + 1e6), lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount })) });
-      await sleep(900);
-      router.push(`/invoices/${res.id}`);
-    } catch (e) {
-      setPhase("idle"); setErr((e as Error).message);
+      const res = await checkout({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, paymentMethod: pay, paymentRef: pay === "cash" ? "" : payRef, lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount })) });
+      if (res.id) return router.push(`/invoices/${res.id}`); // stays busy until the invoice opens, so it can't be pressed twice
+      setErr(res.error ?? "The sale was not saved.");
+    } catch {
+      setErr("No reply from the server. Check Sales & invoices before trying again, in case it was saved.");
     }
+    setBusy(false);
   }
 
   return (
@@ -110,7 +106,7 @@ export function POS({ products, customers, initial }: { products: Product[]; cus
       </div>
 
       <div className="card cart">
-        {phase === "idle" || phase === "declined" ? (
+        <fieldset disabled={busy}>
           <>
             <h2>Current sale</h2>
             <CustomerPicker customers={customers} value={customer} onChange={setCustomer} />
@@ -144,31 +140,22 @@ export function POS({ products, customers, initial }: { products: Product[]; cus
             <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: "12px 0" }} />
             {saved > 0 && <div className="row between" style={{ color: "var(--ok)" }}><span>Discount</span><span>−{money(saved)}</span></div>}
             <div className="row between"><span>Subtotal</span><span>{money(subtotal)}</span></div>
-            <div className="row between"><span>Sales tax ({(TAX_RATE * 100).toFixed(0)}%)</span><span>{money(tax)}</span></div>
+            {taxed.map((t) => <div key={t.name} className="row between"><span>{t.name} ({t.pct}%)</span><span>{money(t.cents)}</span></div>)}
             <div className="row between" style={{ marginTop: 6 }}><b>Total</b><span className="total">{money(total)}</span></div>
-            {phase === "declined" && <p className="badge b-bad" style={{ display: "block", marginTop: 10 }}>Card declined — nothing was recorded. Try again.</p>}
             {err && <p className="badge b-bad" style={{ display: "block", marginTop: 10 }}>{err}</p>}
-            <button className="btn" style={{ width: "100%", marginTop: 14 }} disabled={!lines.some((l) => l.qty > 0)} onClick={charge}>Charge {money(total)} on Clover</button>
+            <label style={{ marginTop: 14 }}>Paid by</label>
+            <div className="tabs full" role="group" aria-label="Payment method">
+              {Object.entries(PAYMENT_METHODS).map(([k, l]) => <button key={k} type="button" aria-pressed={k === pay} className={k === pay ? "on" : ""} onClick={() => setPay(k as PaymentMethod)}>{l}</button>)}
+            </div>
+            {pay !== "cash" && <input style={{ marginTop: 8 }} maxLength={100} aria-label="Payment reference" placeholder={pay === "check" ? "Cheque number (optional)" : "Reference number (optional)"} value={payRef} onChange={(e) => setPayRef(e.target.value)} />}
+            <button type="button" className="btn big" disabled={!lines.some((l) => l.qty > 0)} onClick={complete}>{busy ? "Saving sale…" : `Complete sale · ${money(total)}`}</button>
             <div className="row between" style={{ marginTop: 10 }}>
-              <label style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto", marginRight: 6 }} checked={decline} onChange={(e) => setDecline(e.target.checked)} />Demo: simulate decline</label>
-              <button className="btn ghost sm" onClick={() => { setCart({}); setPad(null); setCustomer(NO_CUSTOMER); }}>Clear</button>
+              <small style={{ color: "var(--mute)" }}>Take the payment first.</small>
+              <button type="button" className="btn ghost sm" onClick={() => { setCart({}); setPad(null); setCustomer(NO_CUSTOMER); setPayRef(""); }}>Clear</button>
             </div>
           </>
-        ) : (
-          <div className="terminal">
-            <div style={{ opacity: 0.6, fontSize: 12 }}>CLOVER FLEX · DEMO</div>
-            <div className="big">{money(total)}</div>
-            {phase === "sending" && <><div className="spin" />Sending sale to reader…</>}
-            {phase === "waiting" && <><div className="spin" />Waiting for customer to tap / insert card…</>}
-            {phase === "approved" && <><div className="big">✔ APPROVED</div>Recording sale, deducting stock, creating invoice…</>}
-          </div>
-        )}
-        <p className="note" style={{ marginTop: 14 }}>
-          <b>Demo:</b> the terminal is simulated. In the real build the app calls Clover&apos;s REST/Pay Display API and only deducts stock when Clover reports the payment as <i>approved</i>.
-        </p>
+        </fieldset>
       </div>
     </div>
   );
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

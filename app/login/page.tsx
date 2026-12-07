@@ -11,7 +11,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   return (
     <div className="login-wrap">
       <div className="login-card card">
-        <div className="logo login-logo">Tile<span>Track</span></div>
+        <div className="logo login-logo"><i className="mark" aria-hidden="true" /><span>TileTrack</span></div>
         <h1>Sign in</h1>
         <p className="sub">Staff access only.</p>
         <LoginForm next={dest} />

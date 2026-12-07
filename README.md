@@ -1,15 +1,6 @@
-# TileTrack — sample tile-store system (Next.js + Vercel + Neon)
+# TileTrack
 
-A working sample of a custom POS / inventory / expense app for a tile store:
-
-- **New Sale (POS)** – tap items sold → total is "sent to Clover" (simulated) → on approval: sale recorded, stock deducted, invoice generated.
-- **Inventory & Forecast** – stock, min levels, cost / price / profit per unit, 1 / 3 / 6-month run-out forecast (recent trend + same-season last year), suggested reorder quantities.
-- **Reports** – monthly / quarterly / yearly, best sellers, slow movers, highest profit, month-by-month comparison across years.
-- **Expenses** – inventory purchases vs operating costs; receipt upload auto-fills the form (simulated; production = AI vision). Inventory purchases add to stock.
-- **Invoices** – printable / save-as-PDF.
-- **Manage Products** – add / edit / re-price products, adjust stock (add, remove, stock-take) with a logged reason, archive or delete. Expenses can be edited or deleted (deleting an inventory purchase takes its quantity back out of stock).
-- **Login** – every page requires sign-in, with brute-force protection (see below).
-- **/proposal** – client-facing "why this stack" page.
+Point of sale, inventory, customers, expenses and reports for a tile store. Next.js on Vercel, data in Neon Postgres.
 
 ## Run locally
 
@@ -18,7 +9,7 @@ npm install
 npm run dev
 ```
 
-Without configuration the app runs in **demo mode**: three years of realistic, deterministic sales history held in memory (resets on restart / serverless cold start).
+Without `DATABASE_URL`, local development uses sample data held in memory. In production the app refuses to start without a database, so sales can't be lost.
 
 ## Login
 
@@ -50,14 +41,16 @@ If any of them is missing, nobody can sign in (the app fails closed).
 
 1. Create a project at <https://neon.tech> and copy the connection string.
 2. Set `DATABASE_URL` (locally in `.env.local`, on Vercel under *Project → Settings → Environment Variables*).
-3. Start the app. Tables are created and seeded automatically on first request.
+3. Start the app. Tables are created automatically on first request.
 
 ## Deploy to Vercel
 
 Import the repo at <https://vercel.com/new> (framework is auto-detected), add `DATABASE_URL`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` and `AUTH_SECRET`, deploy.
 
-## What is simulated in this sample
+## Going live
 
-- **Clover** – the terminal prompt on the POS is a timed animation. Production uses Clover's REST / Pay Display API and only deducts stock after Clover reports `approved`.
-- **Receipt reading** – `scanReceipt` in `app/actions.ts` returns canned values. Production sends the file to a vision model with a JSON schema.
-- **Auth** – a single owner account. Multiple staff accounts with roles would be the next step.
+1. Open **Settings**: enter the business details, province (sets tax and time zone) and GST/HST number.
+2. If the database was set up with sample data, clear it there (this locks itself afterwards).
+3. Add products, then make a test sale.
+
+Payments are taken outside the app (cash drawer or card terminal); the app records how each sale was paid.

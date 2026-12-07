@@ -3,10 +3,15 @@ import { neon } from "@neondatabase/serverless";
 import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
 import type { CheckoutInput, Customer, CustomerInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
-import { TAX_RATE, WALK_IN } from "./types";
+import { WALK_IN } from "./types";
+import { taxLines, type Tax } from "./tax";
+import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
 
 export interface Store {
-  mode: "demo" | "neon";
+  getSettings(): Promise<Settings>;
+  saveSettings(input: Partial<Settings>): Promise<void>;
+  /** Deletes every sale, invoice, customer, expense and stock adjustment (and products if asked). Refused once the store is live. */
+  startFresh(alsoProducts: boolean): Promise<void>;
   listProducts(): Promise<Product[]>;
   listSales(): Promise<Sale[]>;
   getSale(id: number): Promise<Sale | null>;
@@ -35,8 +40,15 @@ export interface Store {
 export class UserError extends Error {}
 
 const SKU_TAKEN = "That SKU is already used by another product.";
+const ALREADY_LIVE = "The store is already live, so its data can't be cleared here.";
 const NAME_TAKEN = "A customer with that name already exists.";
 const HAS_INVOICES = "This customer has invoices, so they can't be deleted.";
+
+/** Makes dates on the server follow the store's own clock instead of the host's (UTC on Vercel). */
+function applyTimezone(s: Settings) {
+  if (validTimezone(s.timezone) && process.env.TZ !== s.timezone) process.env.TZ = s.timezone;
+  return s;
+}
 
 /** The typed customer name, or "" for a walk-in. */
 const typedName = (input: CheckoutInput) => {
@@ -44,7 +56,7 @@ const typedName = (input: CheckoutInput) => {
   return n.toLowerCase() === WALK_IN.toLowerCase() ? "" : n;
 };
 
-function priceLines(input: CheckoutInput, products: Product[]) {
+function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]) {
   const items = input.lines
     .filter((l) => l.qty > 0)
     .map((l) => {
@@ -55,16 +67,18 @@ function priceLines(input: CheckoutInput, products: Product[]) {
     });
   if (!items.length) throw new UserError("Cart is empty");
   const subtotalCents = items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);
-  const taxCents = Math.round(subtotalCents * TAX_RATE);
-  return { items, subtotalCents, taxCents, totalCents: subtotalCents + taxCents };
+  const taxes = taxLines(subtotalCents, taxSetting);
+  const taxCents = taxes.reduce((a, t) => a + t.cents, 0);
+  return { items, subtotalCents, taxes, taxCents, totalCents: subtotalCents + taxCents };
 }
 
-/* ------------------------------ DEMO (memory) ------------------------------ */
+/* ----------------------- LOCAL DEVELOPMENT (memory) ------------------------------ */
 function memoryStore(): Store {
-  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[] };
+  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings };
   const db = (g.__tiles ??= buildSeed());
   const adj = (g.__adj ??= []);
   const customers = (g.__customers ??= buildCustomers(db.sales));
+  const settings = (g.__settings ??= { ...DEFAULT_SETTINGS });
   const cust = (id: number) => { const c = customers.find((x) => x.id === id); if (!c) throw new UserError("Customer not found"); return c; };
   const byName = (name: string) => customers.find((c) => c.name.toLowerCase() === name.toLowerCase());
   const addCustomer = (input: CustomerInput) => {
@@ -77,13 +91,19 @@ function memoryStore(): Store {
   const logAdj = (productId: number, delta: number, reason: string) =>
     adj.push({ id: adj.length + 1, productId, delta, reason, createdAt: new Date().toISOString() });
   return {
-    mode: "demo",
+    async getSettings() { return applyTimezone({ ...settings }); },
+    async saveSettings(input) { Object.assign(settings, input); },
+    async startFresh(alsoProducts) {
+      if (settings.live) throw new UserError(ALREADY_LIVE);
+      for (const list of [db.sales, db.expenses, customers, adj, ...(alsoProducts ? [db.products] : [])]) list.length = 0;
+      settings.live = true;
+    },
     async listProducts() { return db.products.map((p) => ({ ...p })); },
     async listSales() { return db.sales; },
     async getSale(id) { return db.sales.find((s) => s.id === id) ?? null; },
     async listExpenses() { return db.expenses; },
     async createSale(input) {
-      const priced = priceLines(input, db.products);
+      const priced = priceLines(input, db.products, settings.taxes);
       const name = typedName(input);
       let c: Customer | null = null;
       if (input.customerId) c = cust(input.customerId);
@@ -94,7 +114,7 @@ function memoryStore(): Store {
       const id = Math.max(0, ...db.sales.map((s) => s.id)) + 1;
       const sale: Sale = {
         id, invoiceNo: `INV-${String(id).padStart(5, "0")}`, createdAt: new Date().toISOString(),
-        customerId: c?.id ?? null, customer: c?.name ?? WALK_IN, paymentRef: input.paymentRef, ...priced,
+        customerId: c?.id ?? null, customer: c?.name ?? WALK_IN, paymentMethod: input.paymentMethod, paymentRef: input.paymentRef, ...priced,
       };
       for (const i of priced.items) db.products.find((p) => p.id === i.productId)!.stock -= i.qty;
       db.sales.push(sale);
@@ -189,38 +209,12 @@ function neonStore(url: string): Store {
     await q(`create table if not exists expenses (
       id int primary key default nextval('expenses_id_seq'), date date not null, vendor text not null, kind text not null,
       category text not null, description text not null, amount_cents int not null, product_id int references products(id), qty int)`);
-
-    const [{ n }] = await q<{ n: number }>(`select count(*)::int n from products`);
-    if (n > 0) return;
-    const seed = buildSeed();
-    await q(
-      `insert into products select * from unnest($1::int[],$2::text[],$3::text[],$4::text[],$5::text[],$6::int[],$7::int[],$8::int[],$9::int[]) on conflict do nothing`,
-      [seed.products.map((p) => p.id), seed.products.map((p) => p.sku), seed.products.map((p) => p.name), seed.products.map((p) => p.category), seed.products.map((p) => p.unit),
-       seed.products.map((p) => p.costCents), seed.products.map((p) => p.priceCents), seed.products.map((p) => p.stock), seed.products.map((p) => p.minStock)],
-    );
-    const B = 400;
-    for (let i = 0; i < seed.sales.length; i += B) {
-      const s = seed.sales.slice(i, i + B);
-      await q(
-        `insert into sales select * from unnest($1::int[],$2::text[],$3::timestamptz[],$4::text[],$5::int[],$6::int[],$7::int[],$8::text[]) on conflict do nothing`,
-        [s.map((x) => x.id), s.map((x) => x.invoiceNo), s.map((x) => x.createdAt), s.map((x) => x.customer), s.map((x) => x.subtotalCents), s.map((x) => x.taxCents), s.map((x) => x.totalCents), s.map((x) => x.paymentRef)],
-      );
-      const it = s.flatMap((x) => x.items.map((l) => ({ sid: x.id, ...l })));
-      await q(
-        `insert into sale_items(sale_id,product_id,qty,unit_price_cents,unit_cost_cents) select * from unnest($1::int[],$2::int[],$3::int[],$4::int[],$5::int[])`,
-        [it.map((x) => x.sid), it.map((x) => x.productId), it.map((x) => x.qty), it.map((x) => x.unitPriceCents), it.map((x) => x.unitCostCents)],
-      );
-    }
-    for (let i = 0; i < seed.expenses.length; i += B) {
-      const e = seed.expenses.slice(i, i + B);
-      await q(
-        `insert into expenses select * from unnest($1::int[],$2::date[],$3::text[],$4::text[],$5::text[],$6::text[],$7::int[],$8::int[],$9::int[]) on conflict do nothing`,
-        [e.map((x) => x.id), e.map((x) => x.date), e.map((x) => x.vendor), e.map((x) => x.kind), e.map((x) => x.category), e.map((x) => x.description), e.map((x) => x.amountCents), e.map((x) => x.productId), e.map((x) => x.qty)],
-      );
-    }
-    await q(`select setval('sales_id_seq', (select max(id) from sales))`);
-    await q(`select setval('expenses_id_seq', (select max(id) from expenses))`);
   })();
+
+  const loadSettings = async () => {
+    const r = await q<{ data: Partial<Settings> }>(`select data from settings where id = 1`);
+    return applyTimezone({ ...DEFAULT_SETTINGS, ...r[0]?.data });
+  };
 
   // Schema additions for management features (safe to run on every cold start).
   const ready = init.then(async () => {
@@ -232,6 +226,11 @@ function neonStore(url: string): Store {
       id serial primary key, product_id int not null references products(id), delta int not null,
       reason text not null, created_at timestamptz not null default now())`);
     await q(`create index if not exists stock_adjustments_product on stock_adjustments(product_id)`);
+    await q(`alter table sales add column if not exists payment_method text not null default 'card'`);
+    await q(`alter table sales add column if not exists taxes jsonb`); // null = sold before taxes were itemised
+    await q(`create table if not exists settings (id int primary key check (id = 1), data jsonb not null)`);
+    // a brand-new database has no sample data to clear
+    await q(`insert into settings select 1, '{"live": true}'::jsonb where not exists(select 1 from products) and not exists(select 1 from sales) on conflict do nothing`);
     await q(`alter table sale_items add column if not exists list_price_cents int`); // null = sold before discounts existed
     await q(`create table if not exists customers (
       id serial primary key, name text not null, phone text not null default '', email text not null default '',
@@ -246,14 +245,15 @@ function neonStore(url: string): Store {
       order by lower(trim(customer)), created_at on conflict do nothing`);
     await q(`update sales s set customer_id = c.id from customers c
       where s.customer_id is null and lower(trim(s.customer)) = lower(c.name) and lower(trim(s.customer)) <> 'walk-in'`);
+    await loadSettings();
   });
   const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505";
 
   type ProductRow = { id: number; sku: string; name: string; category: string; unit: string; cost_cents: number; price_cents: number; stock: number; min_stock: number; active: boolean };
-  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; payment_ref: string; items: Sale["items"] | null };
+  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; taxes: Sale["taxes"] | null; payment_method: Sale["paymentMethod"]; payment_ref: string; items: Sale["items"] | null };
   const mapProduct = (r: ProductRow): Product => ({ id: r.id, sku: r.sku, name: r.name, category: r.category, unit: r.unit, costCents: r.cost_cents, priceCents: r.price_cents, stock: r.stock, minStock: r.min_stock, active: r.active });
-  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, paymentRef: r.payment_ref, items: r.items ?? [] });
-  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.payment_ref,
+  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, taxes: r.taxes ?? [{ name: "Sales tax", pct: r.subtotal_cents ? Math.round((r.tax_cents / r.subtotal_cents) * 1000) / 10 : 0, cents: r.tax_cents }], paymentMethod: r.payment_method, paymentRef: r.payment_ref, items: r.items ?? [] });
+  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.taxes, s.payment_method, s.payment_ref,
     coalesce((select json_agg(json_build_object('productId', i.product_id, 'qty', i.qty, 'listPriceCents', coalesce(i.list_price_cents, i.unit_price_cents), 'unitPriceCents', i.unit_price_cents, 'unitCostCents', i.unit_cost_cents)) from sale_items i where i.sale_id = s.id), '[]'::json) items
     from sales s`;
 
@@ -262,7 +262,18 @@ function neonStore(url: string): Store {
   const CUSTOMER_COLS = `id, name, phone, email, address, notes, to_char(created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at`;
 
   const self: Store = {
-    mode: "neon",
+    async getSettings() { await ready; return loadSettings(); },
+    async saveSettings(input) {
+      await ready;
+      await q(`insert into settings(id, data) values (1, $1::jsonb) on conflict (id) do update set data = settings.data || excluded.data`, [JSON.stringify(input)]);
+    },
+    async startFresh(alsoProducts) {
+      await ready;
+      if ((await loadSettings()).live) throw new UserError(ALREADY_LIVE);
+      await q(`truncate sale_items, sales, expenses, stock_adjustments, customers${alsoProducts ? ", products" : ""} restart identity`);
+      await self.saveSettings({ live: true });
+      await q(`select setval('sales_id_seq', 1, false), setval('expenses_id_seq', 1, false)`);
+    },
     async listProducts() { await ready; return (await q<ProductRow>(`select * from products order by id`)).map(mapProduct); },
     async listSales() { await ready; return (await q<SaleRow>(`${SALE_SELECT} order by s.id`)).map(mapSale); },
     async getSale(id) { await ready; const r = await q<SaleRow>(`${SALE_SELECT} where s.id = $1`, [id]); return r[0] ? mapSale(r[0]) : null; },
@@ -274,7 +285,7 @@ function neonStore(url: string): Store {
     },
     async createSale(input) {
       await ready;
-      const priced = priceLines(input, await self.listProducts());
+      const priced = priceLines(input, await self.listProducts(), (await loadSettings()).taxes);
       const picked = input.customerId ? await self.getCustomer(input.customerId) : null;
       if (input.customerId && !picked) throw new UserError("Customer not found");
       // One atomic statement: find or add the customer, insert sale, insert lines, deduct stock.
@@ -283,15 +294,15 @@ function neonStore(url: string): Store {
          cust as (insert into customers(name, phone) select $11::text, $12::text where $10::int is null and $11::text <> ''
                   on conflict (lower(name)) do update set phone = case when customers.phone = '' then excluded.phone else customers.phone end
                   returning id, name),
-         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id)
-                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)) from n returning id),
+         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes)
+                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb from n returning id),
          li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents, list_price_cents)
                 select ins.id, x.pid, x.q, x.pr, x.c, x.lp from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[],$13::int[]) as x(pid,q,pr,c,lp) returning product_id, qty),
          upd as (update products p set stock = p.stock - li.qty from li where p.id = li.product_id returning p.id)
          select id from ins`,
         [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
          priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
-         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents)],
+         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes)],
       );
       return (await self.getSale(rows[0].id))!;
     },
@@ -404,6 +415,11 @@ function neonStore(url: string): Store {
 
 export function getStore(): Store {
   const g = globalThis as unknown as { __store?: Store };
-  if (!g.__store) g.__store = process.env.DATABASE_URL ? neonStore(process.env.DATABASE_URL) : memoryStore();
+  if (!g.__store) {
+    const url = process.env.DATABASE_URL;
+    // In production, never fall back to memory: sales would silently be lost on restart.
+    if (!url && process.env.NODE_ENV === "production" && process.env.SAMPLE_DATA !== "1") throw new Error("DATABASE_URL is not set");
+    g.__store = url ? neonStore(url) : memoryStore();
+  }
   return g.__store;
 }

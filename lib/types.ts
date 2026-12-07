@@ -1,3 +1,4 @@
+import type { TaxLine } from "./tax";
 import type { Discount } from "./discount";
 
 export type Product = {
@@ -55,8 +56,10 @@ export type Sale = {
   customerId: number | null; // null = walk-in
   customer: string; // name as printed on the invoice
   subtotalCents: number;
-  taxCents: number;
+  taxCents: number; // all taxes together
+  taxes: TaxLine[];
   totalCents: number;
+  paymentMethod: PaymentMethod;
   paymentRef: string;
   items: SaleItem[];
 };
@@ -77,10 +80,13 @@ export type CheckoutInput = {
   customerId: number | null; // an existing customer, or…
   customer: string; // …a name: matched to an existing customer or saved as a new one. Empty = walk-in
   customerPhone: string;
+  paymentMethod: PaymentMethod;
   paymentRef: string;
   lines: { productId: number; qty: number; discount?: Discount }[];
 };
 
 export type ExpenseInput = Omit<Expense, "id">;
 
-export const TAX_RATE = 0.08;
+export const PAYMENT_METHODS = { cash: "Cash", card: "Card", check: "Cheque", other: "Other" } as const;
+export type PaymentMethod = keyof typeof PAYMENT_METHODS;
+export const isPaymentMethod = (v: unknown): v is PaymentMethod => typeof v === "string" && Object.hasOwn(PAYMENT_METHODS, v);

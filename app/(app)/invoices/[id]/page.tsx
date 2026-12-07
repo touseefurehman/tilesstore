@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { money, dateShort, plural } from "@/lib/format";
+import { PAYMENT_METHODS } from "@/lib/types";
 import { PrintButton } from "./PrintButton";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const store = getStore();
-  const [sale, products] = await Promise.all([store.getSale(+id), store.listProducts()]);
+  const [sale, products, biz] = await Promise.all([store.getSale(+id), store.listProducts(), store.getSettings()]);
   if (!sale) notFound();
   const customer = sale.customerId ? await store.getCustomer(sale.customerId) : null;
   const saved = sale.items.reduce((a, i) => a + i.qty * (i.listPriceCents - i.unitPriceCents), 0);
@@ -23,7 +24,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
       </div>
       <div className="invoice">
         <div className="row between">
-          <div><div style={{ fontSize: 22, fontWeight: 700 }}>Sample Tile &amp; Stone</div><div style={{ color: "var(--mute)" }}>123 Showroom Way · (555) 010-2030</div></div>
+          <div><div style={{ fontSize: 22, fontWeight: 700 }}>{biz.businessName}</div>{[biz.address, biz.phone, biz.email].filter(Boolean).map((t) => <div key={t} style={{ color: "var(--mute)", whiteSpace: "pre-line" }}>{t}</div>)}{biz.taxNumber && <div style={{ color: "var(--mute)" }}>GST/HST No. {biz.taxNumber}</div>}</div>
           <div style={{ textAlign: "right" }}><div style={{ fontSize: 22, fontWeight: 700 }}>INVOICE</div><div>{sale.invoiceNo}</div><div style={{ color: "var(--mute)" }}>{dateShort(sale.createdAt)}</div></div>
         </div>
         <p style={{ margin: "22px 0 4px", color: "var(--mute)" }}>Billed to</p><b>{sale.customer}</b>
@@ -38,10 +39,10 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
             <div className="row between" style={{ color: "var(--ok)" }}><span>Discount</span><span>−{money(saved)}</span></div>
           </>}
           <div className="row between"><span>Subtotal</span><span>{money(sale.subtotalCents)}</span></div>
-          <div className="row between"><span>Sales tax</span><span>{money(sale.taxCents)}</span></div>
+          {sale.taxes.map((t) => <div key={t.name} className="row between"><span>{t.name} ({t.pct}%)</span><span>{money(t.cents)}</span></div>)}
           <div className="row between" style={{ fontWeight: 700, fontSize: 18, marginTop: 6 }}><span>Total paid</span><span>{money(sale.totalCents)}</span></div>
         </div>
-        <p style={{ marginTop: 28, color: "var(--mute)", fontSize: 13 }}>Paid by card · Clover ref {sale.paymentRef}. Thank you for your business!</p>
+        <p style={{ marginTop: 28, color: "var(--mute)", fontSize: 13 }}>Paid by {PAYMENT_METHODS[sale.paymentMethod].toLowerCase()}{sale.paymentRef && ` · Ref ${sale.paymentRef}`}. {biz.invoiceNote}</p>
       </div>
     </>
   );

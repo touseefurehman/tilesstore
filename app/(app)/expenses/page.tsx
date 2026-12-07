@@ -1,36 +1,60 @@
 import Link from "next/link";
 import { getStore } from "@/lib/store";
-import { expenseTotals } from "@/lib/analytics";
-import { money, money0, dateShort } from "@/lib/format";
+import { Filters } from "@/components/Filters";
+import { Pager } from "@/components/Pager";
+import { filterExpenses, flat, paginate, rangeLabel } from "@/lib/filters";
+import { money, money0, num, dateShort } from "@/lib/format";
 import { ExpenseForm } from "./ExpenseForm";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ product?: string; qty?: string; deleted?: string }> }) {
-  const sp = await searchParams;
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  // `product` and `qty` pre-fill the form (from "Order" links), so the list's product filter is called `item`
+  const { product, qty, deleted, ...p } = flat(await searchParams);
   const store = getStore();
-  const [products, expenses] = await Promise.all([store.listProducts(), store.listExpenses()]);
-  const t = expenseTotals(expenses);
-  const recent = [...expenses].sort((a, b) => (a.date < b.date ? 1 : -1) || b.id - a.id).slice(0, 40);
+  const [products, all] = await Promise.all([store.listProducts(), store.listExpenses()]);
+  const list = filterExpenses(all, p);
+  const { rows, page, pages } = paginate(list, p);
+  const sum = (kind: string) => list.reduce((a, e) => a + (e.kind === kind ? e.amountCents : 0), 0);
   const byCat = new Map<string, number>();
-  for (const e of expenses) if (e.kind === "operating" && +new Date(e.date) > Date.now() - 365 * 864e5) byCat.set(e.category, (byCat.get(e.category) ?? 0) + e.amountCents);
+  for (const e of list) if (e.kind === "operating") byCat.set(e.category, (byCat.get(e.category) ?? 0) + e.amountCents);
   const maxCat = Math.max(1, ...byCat.values());
+  const unique = (f: (e: (typeof all)[number]) => string) => [...new Set(all.map(f))].sort().map((v): [string, string] => [v, v]);
+
   return (
     <>
-      {sp.deleted && <div className="msg ok">Expense deleted.</div>}
+      {deleted && <div className="msg ok">Expense deleted.</div>}
       <h1>Expenses</h1>
-      <p className="sub">Inventory purchases and operating costs are tracked separately. Upload a receipt and the fields fill themselves in.</p>
+      <p className="sub">{rangeLabel(p)} · {num(list.length)} expenses. Inventory purchases add to stock.</p>
+      <Filters action="/expenses" params={p} exportKind="expenses" fields={[
+        { type: "search", name: "q", label: "Vendor or description" },
+        { type: "range" },
+        { type: "select", name: "kind", label: "Type", any: "All types", options: [["operating", "Operating"], ["inventory", "Inventory"]] },
+        { type: "select", name: "cat", label: "Category", any: "All categories", options: unique((e) => e.category) },
+        { type: "select", name: "vendor", label: "Vendor", any: "All vendors", options: unique((e) => e.vendor) },
+        { type: "select", name: "item", label: "Product", any: "All products", options: products.map((x) => [x.id, x.name]) },
+        { type: "money", name: "min", label: "Amount from" }, { type: "money", name: "max", label: "Amount to" },
+        { type: "select", name: "sort", label: "Sort by", options: [["new", "Newest first"], ["old", "Oldest first"], ["high", "Highest amount"], ["low", "Lowest amount"], ["vendor", "Vendor A–Z"]] },
+      ]} />
       <div className="grid g3">
-        <div className="card kpi"><div className="l">Inventory purchases (12 mo)</div><div className="v">{money0(t.inv)}</div></div>
-        <div className="card kpi"><div className="l">Operating expenses (12 mo)</div><div className="v">{money0(t.op)}</div></div>
-        <div className="card"><h2>Operating by category</h2>{[...byCat.entries()].sort((a, b) => b[1] - a[1]).map(([c, v]) => <div key={c} style={{ marginBottom: 6 }}><div className="row between"><small>{c}</small><small>{money0(v)}</small></div><div className="bar"><i style={{ width: `${(v / maxCat) * 100}%` }} /></div></div>)}</div>
+        <div className="card kpi"><div className="l">Inventory purchases</div><div className="v">{money0(sum("inventory"))}</div></div>
+        <div className="card kpi"><div className="l">Operating expenses</div><div className="v">{money0(sum("operating"))}</div></div>
+        <div className="card kpi"><div className="l">Total</div><div className="v">{money0(sum("inventory") + sum("operating"))}</div></div>
       </div>
-      <div className="grid" style={{ marginTop: 16, gridTemplateColumns: "380px 1fr", alignItems: "start" }}>
-        <ExpenseForm products={products.filter((p) => p.active)} defaultProduct={sp.product ? +sp.product : undefined} defaultQty={sp.qty ? +sp.qty : undefined} />
-        <div className="card" style={{ overflowX: "auto" }}>
-          <h2>Recent expenses</h2>
-          <table><thead><tr><th>Date</th><th>Vendor</th><th>Type</th><th>Description</th><th className="r">Amount</th><th></th></tr></thead>
-            <tbody>{recent.map((e) => <tr key={e.id}><td><Link href={`/expenses/${e.id}`} title="Edit">{dateShort(e.date + "T12:00:00")}</Link></td><td>{e.vendor}</td><td><span className={`badge ${e.kind === "inventory" ? "b-blue" : "b-mute"}`}>{e.kind === "inventory" ? "Inventory" : e.category}</span></td><td>{e.description}</td><td className="r">{money(e.amountCents)}</td><td><Link className="btn ghost sm" href={`/expenses/${e.id}`}>Edit</Link></td></tr>)}</tbody></table>
+      <div className="grid split-form" style={{ marginTop: 16 }}>
+        <div className="grid">
+          <ExpenseForm key={`${product}-${qty}`} products={products.filter((x) => x.active)} defaultProduct={product ? +product : undefined} defaultQty={qty ? +qty : undefined} />
+          {byCat.size > 0 && <div className="card"><h2>Operating by category</h2>{[...byCat.entries()].sort((a, b) => b[1] - a[1]).map(([c, v]) => <div key={c} style={{ marginBottom: 8 }}><div className="row between"><small>{c}</small><small>{money0(v)}</small></div><div className="bar"><i style={{ width: `${(v / maxCat) * 100}%` }} /></div></div>)}</div>}
+        </div>
+        <div className="card table-card">
+          <table>
+            <thead><tr><th>Date</th><th>Vendor</th><th>Type</th><th>Description</th><th className="r">Amount</th><th /></tr></thead>
+            <tbody>
+              {rows.map((e) => <tr key={e.id}><td className="nowrap">{dateShort(e.date + "T12:00:00")}</td><td>{e.vendor}</td><td><span className={`badge ${e.kind === "inventory" ? "b-blue" : "b-mute"}`}>{e.kind === "inventory" ? "Inventory" : e.category}</span></td><td>{e.description}</td><td className="r">{money(e.amountCents)}</td><td className="r"><Link className="btn ghost sm" href={`/expenses/${e.id}`} prefetch={false}>Edit</Link></td></tr>)}
+              {!rows.length && <tr><td colSpan={6} className="empty">No expenses match these filters.</td></tr>}
+            </tbody>
+          </table>
+          <Pager path="/expenses" params={p} page={page} pages={pages} total={list.length} />
         </div>
       </div>
     </>

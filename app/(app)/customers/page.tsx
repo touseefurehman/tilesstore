@@ -1,31 +1,22 @@
 import Link from "next/link";
 import { getStore } from "@/lib/store";
+import { Filters } from "@/components/Filters";
+import { Pager } from "@/components/Pager";
+import { filterCustomers, flat, paginate } from "@/lib/filters";
 import { money, num, dateShort } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ q?: string; deleted?: string }> }) {
-  const sp = await searchParams;
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const { deleted, ...sp } = flat(await searchParams);
   const store = getStore();
   const [customers, sales] = await Promise.all([store.listCustomers(), store.listSales()]);
-  const stats = new Map<number, { orders: number; spent: number; last: string }>();
-  for (const s of sales) {
-    if (s.customerId === null) continue;
-    const t = stats.get(s.customerId) ?? { orders: 0, spent: 0, last: "" };
-    t.orders++;
-    t.spent += s.totalCents;
-    if (s.createdAt > t.last) t.last = s.createdAt;
-    stats.set(s.customerId, t);
-  }
-  const q = (sp.q ?? "").trim().toLowerCase();
-  const list = customers
-    .filter((c) => !q || `${c.name} ${c.phone} ${c.email}`.toLowerCase().includes(q))
-    .map((c) => ({ ...c, ...(stats.get(c.id) ?? { orders: 0, spent: 0, last: "" }) }))
-    .sort((a, b) => b.spent - a.spent || a.name.localeCompare(b.name));
+  const list = filterCustomers(customers, sales, sp);
+  const { rows, page, pages } = paginate(list, sp);
 
   return (
     <>
-      {sp.deleted && <div className="msg ok">Customer deleted.</div>}
+      {deleted && <div className="msg ok">Customer deleted.</div>}
       <div className="row between wrap">
         <div>
           <h1>Customers</h1>
@@ -33,15 +24,17 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ q
         </div>
         <Link className="btn" href="/customers/new">+ Add customer</Link>
       </div>
-      <div className="card" style={{ overflowX: "auto" }}>
-        <form className="row" method="get" style={{ marginBottom: 12 }}>
-          <input name="q" aria-label="Search customers" placeholder="Search name, phone or email" defaultValue={sp.q} style={{ maxWidth: 300 }} />
-          <button className="btn ghost">Search</button>
-        </form>
+      <Filters action="/customers" params={sp} exportKind="customers" fields={[
+        { type: "search", name: "q", label: "Name, phone, email or address" },
+        { type: "select", name: "active", label: "Last purchase", any: "Any time", options: [["30", "In the last 30 days"], ["90", "In the last 90 days"], ["lost", "Not for 90+ days"], ["never", "Never bought"]] },
+        { type: "money", name: "min", label: "Spent at least" },
+        { type: "select", name: "sort", label: "Sort by", options: [["spent", "Highest spend"], ["orders", "Most invoices"], ["last", "Latest purchase"], ["added", "Newest customer"], ["name", "Name A–Z"]] },
+      ]} />
+      <div className="card table-card">
         <table>
           <thead><tr><th>Customer</th><th>Phone</th><th>Email</th><th className="r">Invoices</th><th className="r">Total spent</th><th>Last purchase</th><th /></tr></thead>
           <tbody>
-            {list.map((c) => (
+            {rows.map((c) => (
               <tr key={c.id}>
                 <td><Link href={`/customers/${c.id}`}><b>{c.name}</b></Link></td>
                 <td>{c.phone || "—"}</td>
@@ -52,9 +45,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ q
                 <td className="r"><Link className="btn ghost sm" href={`/customers/${c.id}`}>Open</Link></td>
               </tr>
             ))}
-            {!list.length && <tr><td colSpan={7} style={{ color: "var(--mute)", textAlign: "center", padding: 30 }}>No customers match.</td></tr>}
+            {!rows.length && <tr><td colSpan={7} className="empty">No customers match.</td></tr>}
           </tbody>
         </table>
+        <Pager path="/customers" params={sp} page={page} pages={pages} total={list.length} />
       </div>
     </>
   );
