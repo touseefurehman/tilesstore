@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { saveExpense, scanReceipt } from "../actions";
+import { saveExpense, scanReceipt } from "@/app/actions";
 import type { Product } from "@/lib/types";
 
 export function ExpenseForm({ products, defaultProduct, defaultQty }: { products: Product[]; defaultProduct?: number; defaultQty?: number }) {

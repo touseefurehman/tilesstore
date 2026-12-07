@@ -14,7 +14,7 @@ export default async function Dashboard() {
   const cur = months[months.length - 1], prev = months[months.length - 2];
   const delta = prev.revenue ? ((cur.revenue - prev.revenue) / prev.revenue) * 100 : 0;
   const low = products.filter((p) => p.stock <= p.minStock);
-  const fc = forecast(sales, products, now).filter((f) => f.risk === "1m" || f.risk === "out").sort((a, b) => (a.daysLeft ?? 999) - (b.daysLeft ?? 999));
+  const fc = forecast(sales, products.filter((p) => p.active), now).filter((f) => f.risk === "1m" || f.risk === "out").sort((a, b) => (a.daysLeft ?? 999) - (b.daysLeft ?? 999));
   const top = productStats(sales, products, +new Date(now.getFullYear(), now.getMonth() - 2, 1), +now).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
   const ex = expenseTotals(expenses, now);
   const yr = months.reduce((a, b) => ({ revenue: a.revenue + b.revenue, profit: a.profit + b.profit }), { revenue: 0, profit: 0 });

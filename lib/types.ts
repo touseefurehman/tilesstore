@@ -8,7 +8,20 @@ export type Product = {
   priceCents: number;
   stock: number;
   minStock: number;
+  active: boolean; // archived products are hidden from POS / ordering but kept for history
 };
+
+export type ProductInput = Omit<Product, "id" | "stock" | "active"> & { stock?: number };
+
+export type StockAdjustment = {
+  id: number;
+  productId: number;
+  delta: number;
+  reason: string;
+  createdAt: string; // ISO
+};
+
+export type ExpenseUpdate = Pick<Expense, "date" | "vendor" | "category" | "description" | "amountCents">;
 
 export type SaleItem = {
   productId: number;

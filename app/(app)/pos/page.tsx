@@ -4,7 +4,7 @@ import { POS } from "./POS";
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
-  const products = await getStore().listProducts();
+  const products = (await getStore().listProducts()).filter((p) => p.active);
   return (
     <>
       <h1>New Sale</h1>
