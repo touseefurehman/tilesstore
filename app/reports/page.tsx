@@ -2,7 +2,7 @@ import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { buckets, productStats, yoy, type Period } from "@/lib/analytics";
 import { money0, num, MONTHS, plural } from "@/lib/format";
-import { BarChart, LineChart } from "@/components/Charts";
+import { ComboChart } from "@/components/Charts";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +21,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
   const slow = [...window].filter((s) => s.product.stock > 0).sort((a, b) => a.revenue - b.revenue).slice(0, 5);
   const profit = [...window].sort((a, b) => b.profit - a.profit).slice(0, 5);
   const y = yoy(sales, now);
-  const colors = ["#c9c3b6", "#7aa6d6", "#b4532a"];
+  const colors = ["#a39d8f", "#2b6cb0", "#b4532a"];
+  const yoySeries = y.years.map((yr, i) => ({ name: String(yr), color: colors[i], values: y.data[yr] }));
   const winLabel = period === "yearly" ? "last 12 months" : period === "quarterly" ? "last 6 months" : "last 3 months";
   const pct = (a: number, b: number) => (b ? `${a >= b ? "▲" : "▼"} ${Math.abs(((a - b) / b) * 100).toFixed(0)}%` : "");
 
@@ -40,7 +41,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
 
       <div className="card" style={{ marginTop: 16 }}>
         <h2>Revenue, cost & profit — {period}</h2>
-        <BarChart labels={bs.map((b) => b.label)} series={[{ name: "Revenue", color: "#b4532a", values: bs.map((b) => b.revenue) }, { name: "Cost of goods", color: "#c9c3b6", values: bs.map((b) => b.cost) }, { name: "Profit", color: "#2f7d4f", values: bs.map((b) => b.profit) }]} />
+        <ComboChart labels={bs.map((b) => b.label)} bars={[{ name: "Revenue", color: "#b4532a", values: bs.map((b) => b.revenue) }, { name: "Cost of goods", color: "#8a8478", values: bs.map((b) => b.cost) }]} lines={[{ name: "Profit", color: "#2f7d4f", values: bs.map((b) => b.profit) }]} />
       </div>
 
       <div className="grid g3" style={{ marginTop: 16 }}>
@@ -54,7 +55,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
 
       <div className="card" style={{ marginTop: 16 }}>
         <h2>Month-by-month comparison across years (revenue)</h2>
-        <LineChart labels={MONTHS} series={y.years.map((yr, i) => ({ name: String(yr), color: colors[i], values: y.data[yr].map((v, m) => (yr === now.getFullYear() && m > now.getMonth() ? NaN : v)).map((v) => (Number.isNaN(v) ? 0 : v)) }))} />
+        <ComboChart labels={MONTHS} bars={[{ ...yoySeries[2], name: `${yoySeries[2].name} (bars)`, color: "#e9b79c" }]} lines={yoySeries} />
         <p style={{ color: "var(--mute)", fontSize: 13, margin: "8px 0 0" }}>Current month is partial. Compare seasons (e.g. the summer outdoor-paver peak) year over year.</p>
       </div>
 

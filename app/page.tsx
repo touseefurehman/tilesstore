@@ -2,7 +2,7 @@ import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { buckets, forecast, productStats, expenseTotals } from "@/lib/analytics";
 import { money0, num, plural } from "@/lib/format";
-import { BarChart } from "@/components/Charts";
+import { ComboChart } from "@/components/Charts";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +33,7 @@ export default async function Dashboard() {
       <div className="grid g2" style={{ marginTop: 16, gridTemplateColumns: "1.6fr 1fr" }}>
         <div className="card">
           <div className="row between"><h2>Revenue vs profit — last 12 months</h2><Link className="btn ghost sm" href="/reports">Full reports</Link></div>
-          <BarChart labels={months.map((m) => m.label)} series={[{ name: "Revenue", color: "#b4532a", values: months.map((m) => m.revenue) }, { name: "Profit", color: "#2f7d4f", values: months.map((m) => m.profit) }]} />
+          <ComboChart labels={months.map((m) => m.label)} bars={[{ name: "Revenue", color: "#b4532a", values: months.map((m) => m.revenue) }]} lines={[{ name: "Profit", color: "#2f7d4f", values: months.map((m) => m.profit) }]} />
         </div>
         <div className="card">
           <div className="row between"><h2>Low-stock alerts <span className="badge b-bad">{low.length}</span></h2><Link className="btn ghost sm" href="/inventory">Inventory</Link></div>
