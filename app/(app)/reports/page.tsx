@@ -55,7 +55,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
 
       <div className="card" style={{ marginTop: 16 }}>
         <h2>Month-by-month comparison across years (revenue)</h2>
-        <ComboChart labels={MONTHS} bars={[{ ...yoySeries[2], name: `${yoySeries[2].name} (bars)`, color: "#e9b79c" }]} lines={yoySeries} />
+        <ComboChart labels={MONTHS} bars={[{ ...yoySeries[2], name: `${yoySeries[2].name} (bars)`, color: "#e9b79c" }]} lines={yoySeries} series={yoySeries} />
         <p style={{ color: "var(--mute)", fontSize: 13, margin: "8px 0 0" }}>Current month is partial. Compare seasons (e.g. the summer outdoor-paver peak) year over year.</p>
       </div>
 

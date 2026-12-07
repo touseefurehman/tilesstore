@@ -1,10 +1,25 @@
+"use client";
+import { useState } from "react";
 import { money0 } from "@/lib/format";
 
 export type Series = { name: string; color: string; values: number[] };
-type Props = { labels: string[]; bars?: Series[]; lines?: Series[]; height?: number; fmt?: (n: number) => string };
+type Props = {
+  labels: string[];
+  bars?: Series[];
+  lines?: Series[];
+  /** What the Bars-only and Lines-only views show. Defaults to every bar and line series. */
+  series?: Series[];
+  height?: number;
+};
 
-/** Combo chart: grouped bars and/or lines on one shared scale (pure SVG, no dependencies). */
-export function ComboChart({ labels, bars = [], lines = [], height = 240, fmt = money0 }: Props) {
+const VIEWS = [["both", "Both"], ["bars", "Bars"], ["lines", "Lines"]] as const;
+const fmt = money0;
+
+/** Combo chart: grouped bars and/or lines on one shared scale, with buttons to see them separately (pure SVG, no dependencies). */
+export function ComboChart({ labels, bars: comboBars = [], lines: comboLines = [], series = [...comboBars, ...comboLines], height = 240 }: Props) {
+  const [view, setView] = useState<(typeof VIEWS)[number][0]>("both");
+  const bars = view === "both" ? comboBars : view === "bars" ? series : [];
+  const lines = view === "both" ? comboLines : view === "lines" ? series : [];
   const W = 760, H = height, pad = { l: 56, r: 12, t: 10, b: 28 };
   const max = niceMax(Math.max(1, ...[...bars, ...lines].flatMap((s) => s.values)));
   const gw = (W - pad.l - pad.r) / labels.length;
@@ -13,6 +28,9 @@ export function ComboChart({ labels, bars = [], lines = [], height = 240, fmt = 
   const cx = (i: number) => pad.l + gw * i + gw / 2;
   return (
     <div>
+      <div className="tabs noprint" role="group" aria-label="Chart view" style={{ marginBottom: 10 }}>
+        {VIEWS.map(([v, label]) => <button key={v} type="button" aria-pressed={v === view} className={v === view ? "on" : ""} onClick={() => setView(v)}>{label}</button>)}
+      </div>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="chart">
         {[0, 0.25, 0.5, 0.75, 1].map((t) => (
           <g key={t}>
