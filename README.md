@@ -53,4 +53,13 @@ Import the repo at <https://vercel.com/new> (framework is auto-detected), add `D
 2. If the database was set up with sample data, clear it there (this locks itself afterwards).
 3. Add products, then make a test sale.
 
-Payments are taken outside the app (cash drawer or card terminal); the app records how each sale was paid.
+## Clover card machine
+
+Uses Clover's REST Pay Display API through the cloud (Clover Flex or Mini, in Canada). Until it is set up, card payments are taken by hand and recorded as Card.
+
+1. Make a developer account and a **private** app (REST, Web) at Clover. Site URL: `https://YOUR-SITE`; alternate launch path: `/api/clover/connect`. Permissions: read merchant, read and write payments. Start in the sandbox; the production app needs Clover's approval.
+2. Add `CLOVER_ENV`, `CLOVER_APP_ID`, `CLOVER_APP_SECRET` and `CLOVER_MERCHANT_ID` (see `.env.example`) in Vercel, for Production only, and redeploy.
+3. Install the app on the merchant account, and install and open **Cloud Pay Display** on the machine.
+4. In TileTrack: Settings → Connect Clover, then enter the machine's serial number.
+
+Payments whose outcome is unclear (lost connection, timeout) show at the top of New sale until they are checked. Refunds are made on the machine.

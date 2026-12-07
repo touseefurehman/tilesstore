@@ -1,14 +1,17 @@
 import { getStore } from "@/lib/store";
-import { keepData, saveSettings, startFresh } from "@/app/actions";
+import { cloverStatus } from "@/lib/clover";
+import { disconnectClover, saveMachine, keepData, saveSettings, startFresh } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { TaxFields } from "./TaxFields";
 import { num } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page() {
+export default async function Page({ searchParams }: { searchParams: Promise<{ clover?: string }> }) {
+  const { clover: cloverMsg } = await searchParams;
   const store = getStore();
   const s = await store.getSettings();
+  const clover = await cloverStatus();
   const counts = s.live ? null : await Promise.all([store.listSales(), store.listCustomers(), store.listExpenses(), store.listProducts()]);
   return (
     <>
@@ -31,6 +34,20 @@ export default async function Page() {
           <p className="hint" style={{ marginTop: 8 }}>New rates apply to new sales only. The CRA requires your GST/HST number on sales of $100 or more.</p>
         </ActionForm>
 
+        <div className="grid">
+        <div className="card">
+          <h2>Card machine (Clover) {clover.ready ? <span className="badge b-ok">Connected</span> : <span className="badge b-mute">Not connected</span>} {clover.configured && !clover.live && <span className="badge b-warn">Test mode</span>}</h2>
+          {cloverMsg && <div className={cloverMsg === "connected" ? "msg ok" : "msg err"} style={{ margin: "0 0 12px" }}>{cloverMsg === "connected" ? "Clover account connected." : cloverMsg}</div>}
+          {!clover.configured ? <p style={{ margin: 0 }}>Clover keys haven&apos;t been added to the server yet. Until then, take card payments on the machine by hand and record them as Card.</p>
+            : !clover.connected ? <><p style={{ marginTop: 0 }}>Sign in to the store&apos;s Clover account to let TileTrack send payments to the machine.</p><a className="btn" href="/api/clover/connect">Connect Clover</a></>
+            : <>
+              <ActionForm action={saveMachine} submit="Save and test" pendingText="Testing…">
+                <label htmlFor="s-dev">Machine serial number</label><input id="s-dev" name="cloverDevice" required maxLength={40} autoComplete="off" defaultValue={clover.device} />
+                <p className="hint" style={{ margin: "6px 0 0" }}>On the machine&apos;s label, usually starting with C. Cloud Pay Display must be open on the machine.</p>
+              </ActionForm>
+              <ActionForm action={disconnectClover} submit="Disconnect Clover" ghost confirm="Disconnect the card machine?"><></></ActionForm>
+            </>}
+        </div>
         {counts && (
           <div className="card danger-zone">
             <h2>Clear sample data before going live</h2>
@@ -45,6 +62,7 @@ export default async function Page() {
             <ActionForm action={keepData} submit="Keep my data" ghost confirm="Keep all current data and remove this tool for good?"><></></ActionForm>
           </div>
         )}
+        </div>
       </div>
     </>
   );

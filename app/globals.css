@@ -139,3 +139,7 @@ fieldset{border:0;margin:0;padding:0;min-width:0}
 .signout{white-space:nowrap}
 .filters input,.filters select{height:36px}.filters .btn{height:36px}
 @media(max-width:620px){.filters{grid-template-columns:1fr 1fr}.filter.wide,.filter-actions{grid-column:1/-1}.filter.wide .row{flex-wrap:wrap}}
+
+/* ---------- card machine ---------- */
+.machine{text-align:center;padding:24px 8px}.machine p{color:var(--mute);margin:6px 0 16px}.machine .total{margin-bottom:10px}
+.pay-open{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 14px}

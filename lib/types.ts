@@ -90,3 +90,13 @@ export type ExpenseInput = Omit<Expense, "id">;
 export const PAYMENT_METHODS = { cash: "Cash", card: "Card", check: "Cheque", other: "Other" } as const;
 export type PaymentMethod = keyof typeof PAYMENT_METHODS;
 export const isPaymentMethod = (v: unknown): v is PaymentMethod => typeof v === "string" && Object.hasOwn(PAYMENT_METHODS, v);
+
+/** What a cart costs, worked out on the server. */
+export type Priced = Pick<Sale, "items" | "subtotalCents" | "taxes" | "taxCents" | "totalCents">;
+
+/**
+ * A payment on the card machine. new: saved, machine not asked yet. pending: machine asked. unknown: no clear answer.
+ * approved: charged, sale not saved yet. done: charged and sale saved. failed: not charged.
+ */
+export type CardStatus = "new" | "pending" | "unknown" | "approved" | "done" | "failed";
+export type CardPayment = { id: string; status: CardStatus; amountCents: number; createdAt: string; input: CheckoutInput; priced: Priced; note?: string; cloverId?: string; saleId?: number };

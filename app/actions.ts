@@ -2,12 +2,13 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { bestSellers, type BestSeller } from "@/lib/analytics";
-import { validDiscount } from "@/lib/discount";
+import { parseCheckout } from "@/lib/checkout";
+import { CloverError, disconnect, pingMachine } from "@/lib/clover";
 import { requireUser } from "@/lib/auth";
 import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
 import { validTimezone } from "@/lib/settings";
-import { isPaymentMethod, WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
+import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -48,7 +49,7 @@ async function guarded(fn: () => Promise<FormState | void>): Promise<FormState> 
   try {
     return (await fn()) ?? {};
   } catch (e) {
-    if (e instanceof Invalid || e instanceof UserError) return { error: e.message };
+    if (e instanceof Invalid || e instanceof UserError || e instanceof CloverError) return { error: e.message };
     if ((e as { digest?: string })?.digest?.startsWith("NEXT_REDIRECT")) throw e;
     console.error(e);
     return { error: "Something went wrong. Please try again." };
@@ -61,18 +62,7 @@ const refresh = () => revalidatePath("/", "layout");
 export async function checkout(input: CheckoutInput): Promise<{ id?: number; error?: string }> {
   let saleId = 0;
   const r = await guarded(async () => {
-    const lines = (input.lines ?? []).map((l) => ({ productId: id(l.productId), qty: Number(l.qty), discount: l.discount ? { kind: l.discount.kind, value: Number(l.discount.value) } : undefined }));
-    if (lines.some((l) => !Number.isInteger(l.qty) || l.qty < 0 || l.qty > 100_000)) throw new Invalid("Bad quantity.");
-    if (lines.some((l) => l.discount && !validDiscount(l.discount))) throw new Invalid("Bad discount.");
-    if (!isPaymentMethod(input.paymentMethod)) throw new Invalid("Choose how the customer paid.");
-    const sale = await getStore().createSale({
-      customerId: input.customerId ? id(input.customerId) : null,
-      customer: String(input.customer ?? "").slice(0, 200),
-      customerPhone: String(input.customerPhone ?? "").trim().slice(0, 40),
-      paymentMethod: input.paymentMethod,
-      paymentRef: String(input.paymentRef ?? "").trim().slice(0, 100),
-      lines,
-    });
+    const sale = await getStore().createSale(parseCheckout(input));
     saleId = sale.id;
     refresh();
   });
@@ -268,4 +258,20 @@ export async function keepData(): Promise<FormState> {
     await getStore().saveSettings({ live: true });
     refresh();
   });
+}
+
+/* ------------------------------ card machine ------------------------------ */
+export async function saveMachine(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    const cloverDevice = str(f, "cloverDevice", "Serial number", 40).toUpperCase();
+    if (!/^[A-Z0-9]{6,40}$/.test(cloverDevice)) throw new Invalid("The serial number has only letters and numbers.");
+    await getStore().saveSettings({ cloverDevice });
+    refresh();
+    try { await pingMachine(); } catch (e) { if (e instanceof CloverError) throw new Invalid(`Saved, but: ${e.message}`); throw e; }
+    return { ok: "Saved. The card machine is answering." };
+  });
+}
+
+export async function disconnectClover(): Promise<FormState> {
+  return guarded(async () => { await disconnect(); refresh(); });
 }

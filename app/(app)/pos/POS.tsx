@@ -3,19 +3,22 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { checkout } from "@/app/actions";
 import { CustomerPicker, NO_CUSTOMER, type CustomerOption, type PickedCustomer } from "@/components/CustomerPicker";
+import { cardCall, type CardReply } from "@/components/OpenPayments";
 import { Keypad } from "@/components/Keypad";
 import { discounted, type Discount } from "@/lib/discount";
 import { money } from "@/lib/format";
 import { taxLines, type Tax } from "@/lib/tax";
 import { PAYMENT_METHODS, type PaymentMethod, type Product } from "@/lib/types";
 
+/** A payment in progress on the card machine. */
+type Card = { id: string; phase: "waiting" | "cancelling" | "unknown"; note: string };
 type Line = { qty: number; discount?: Discount };
 type Mode = "qty" | Discount["kind"];
 /** What the number pad is editing. `fresh`: the next digit replaces the value instead of adding to it. */
 type Pad = { id: number; mode: Mode; text: string; fresh: boolean; typed: boolean; note: string };
 const MODES: [Mode, string][] = [["qty", "Quantity"], ["pct", "% off"], ["amt", "$ off each"]];
 
-export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
+export function POS({ products, customers, taxes, machine, initial }: { machine: boolean; taxes: Tax[]; products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
   const router = useRouter();
   const [cart, setCart] = useState<Record<number, Line>>({});
   const [pad, setPad] = useState<Pad | null>(null);
@@ -25,6 +28,9 @@ export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; pro
   const [pay, setPay] = useState<PaymentMethod>("card");
   const [payRef, setPayRef] = useState("");
   const [busy, setBusy] = useState(false);
+  const [manual, setManual] = useState(false); // card taken by hand because the machine link is down
+  const [card, setCard] = useState<Card | null>(null);
+  const onMachine = machine && pay === "card" && !manual;
   const [err, setErr] = useState("");
 
   const cats = ["All", ...Array.from(new Set(products.map((p) => p.category)))];
@@ -74,10 +80,46 @@ export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; pro
     setPad({ ...pad, text, note, fresh: false, typed: true });
   }
 
+  const cartInput = () => ({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount })) });
+
+  function cardAnswer(id: string, r: CardReply) {
+    if (r.status === "done") return router.push(`/invoices/${r.saleId}`);
+    if (r.status === "failed") { setCard(null); setBusy(false); setErr(r.note ?? "The payment did not go through."); return; }
+    setCard({ id, phase: "unknown", note: r.note ?? "" });
+  }
+  async function chargeMachine() {
+    closePad(); setErr(""); setBusy(true);
+    let id = "";
+    try {
+      const r = await fetch("/api/card", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...cartInput(), expectedCents: total }), redirect: "error" });
+      const body = await r.json();
+      if (!body.id) throw new Error(body.error);
+      id = body.id;
+    } catch (e) {
+      setErr((e as Error).message || "No reply from the server. Nothing was charged."); setBusy(false);
+      return;
+    }
+    setCard({ id, phase: "waiting", note: "" });
+    cardAnswer(id, await cardCall(id, "pay"));
+  }
+  async function askAgain(op: "check" | "dismiss") {
+    if (!card) return;
+    if (op === "dismiss" && !window.confirm("Only continue if the machine shows this payment was NOT approved.\n\nMark it as not charged?")) return;
+    setCard({ ...card, phase: "waiting", note: "Checking with Clover…" });
+    cardAnswer(card.id, await cardCall(card.id, op));
+  }
+  function cancelCard() {
+    if (!card) return;
+    setCard({ ...card, phase: "cancelling" });
+    // the machine's answer comes back through the payment request; if it can't be stopped, let the cashier try again
+    fetch(`/api/card/${card.id}/cancel`, { method: "POST" }).catch(() => null).finally(() => setTimeout(() => setCard((c) => (c?.phase === "cancelling" ? { ...c, phase: "waiting" } : c)), 8000));
+  }
+
   async function complete() {
+    if (onMachine) return chargeMachine();
     closePad(); setErr(""); setBusy(true);
     try {
-      const res = await checkout({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, paymentMethod: pay, paymentRef: pay === "cash" ? "" : payRef, lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount })) });
+      const res = await checkout({ ...cartInput(), paymentMethod: pay, paymentRef: pay === "cash" ? "" : payRef });
       if (res.id) return router.push(`/invoices/${res.id}`); // stays busy until the invoice opens, so it can't be pressed twice
       setErr(res.error ?? "The sale was not saved.");
     } catch {
@@ -95,7 +137,7 @@ export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; pro
         </div>
         <div className="prods">
           {shown.map((p) => (
-            <button key={p.id} className={`prod ${p.stock <= p.minStock ? "low" : ""}`} disabled={p.stock <= 0} onClick={() => add(p)}>
+            <button key={p.id} className={`prod ${p.stock <= p.minStock ? "low" : ""}`} disabled={busy || p.stock <= 0} onClick={() => add(p)}>
               <b>{p.name}</b>
               <small>{money(p.priceCents)} / {p.unit}</small><br />
               <small>{p.stock} in stock{p.stock <= p.minStock ? " ⚠ low" : ""}</small>
@@ -106,7 +148,22 @@ export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; pro
       </div>
 
       <div className="card cart">
-        <fieldset disabled={busy}>
+        {card && (
+          <div className="machine" role="status">
+            <div className="total">{money(total)}</div>
+            {card.phase === "unknown" ? <>
+              <b style={{ color: "var(--bad)" }}>Payment not confirmed</b>
+              <p>{card.note}</p>
+              <button type="button" className="btn big" onClick={() => askAgain("check")}>Check again</button>
+              <button type="button" className="btn ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => askAgain("dismiss")}>Not charged</button>
+            </> : <>
+              <b>{card.phase === "cancelling" ? "Cancelling…" : card.note || "Waiting for the customer"}</b>
+              {!card.note && <p>Ask the customer to tap, insert or swipe on the card machine.</p>}
+              {!card.note && <button type="button" className="btn ghost" disabled={card.phase === "cancelling"} onClick={cancelCard}>Cancel payment</button>}
+            </>}
+          </div>
+        )}
+        <fieldset disabled={busy} hidden={!!card}>
           <>
             <h2>Current sale</h2>
             <CustomerPicker customers={customers} value={customer} onChange={setCustomer} />
@@ -147,10 +204,11 @@ export function POS({ products, customers, taxes, initial }: { taxes: Tax[]; pro
             <div className="tabs full" role="group" aria-label="Payment method">
               {Object.entries(PAYMENT_METHODS).map(([k, l]) => <button key={k} type="button" aria-pressed={k === pay} className={k === pay ? "on" : ""} onClick={() => setPay(k as PaymentMethod)}>{l}</button>)}
             </div>
-            {pay !== "cash" && <input style={{ marginTop: 8 }} maxLength={100} aria-label="Payment reference" placeholder={pay === "check" ? "Cheque number (optional)" : "Reference number (optional)"} value={payRef} onChange={(e) => setPayRef(e.target.value)} />}
-            <button type="button" className="btn big" disabled={!lines.some((l) => l.qty > 0)} onClick={complete}>{busy ? "Saving sale…" : `Complete sale · ${money(total)}`}</button>
+            {machine && pay === "card" && <label className="check" style={{ marginTop: 10 }}><input type="checkbox" checked={manual} onChange={(e) => setManual(e.target.checked)} />Machine link not working: I charged the card by hand</label>}
+            {pay !== "cash" && !onMachine && <input style={{ marginTop: 8 }} maxLength={100} aria-label="Payment reference" placeholder={pay === "check" ? "Cheque number (optional)" : "Reference number (optional)"} value={payRef} onChange={(e) => setPayRef(e.target.value)} />}
+            <button type="button" className="btn big" disabled={!lines.some((l) => l.qty > 0)} onClick={complete}>{busy ? "Please wait…" : onMachine ? `Charge ${money(total)} on machine` : `Complete sale · ${money(total)}`}</button>
             <div className="row between" style={{ marginTop: 10 }}>
-              <small style={{ color: "var(--mute)" }}>Take the payment first.</small>
+              <small style={{ color: "var(--mute)" }}>{onMachine ? "The sale is saved when the card is approved." : "Take the payment first."}</small>
               <button type="button" className="btn ghost sm" onClick={() => { setCart({}); setPad(null); setCustomer(NO_CUSTOMER); setPayRef(""); }}>Clear</button>
             </div>
           </>

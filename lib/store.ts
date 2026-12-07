@@ -2,7 +2,7 @@ import "server-only";
 import { neon } from "@neondatabase/serverless";
 import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
-import type { CheckoutInput, Customer, CustomerInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
+import type { CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
 import { WALK_IN } from "./types";
 import { taxLines, type Tax } from "./tax";
 import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
@@ -16,7 +16,23 @@ export interface Store {
   listSales(): Promise<Sale[]>;
   getSale(id: number): Promise<Sale | null>;
   listExpenses(): Promise<Expense[]>;
-  createSale(input: CheckoutInput): Promise<Sale>;
+  /** Prices a cart and checks stock without selling it. */
+  quote(input: CheckoutInput): Promise<Priced>;
+  /** With `card`, uses the prices already charged and can be repeated safely: one card payment makes one sale. */
+  createSale(input: CheckoutInput, card?: { id: string; priced: Priced }): Promise<Sale>;
+  // card machine
+  addCard(c: CardPayment): Promise<void>;
+  getCard(id: string): Promise<CardPayment | null>;
+  /** new -> pending. False if it was already started. */
+  claimCard(id: string): Promise<boolean>;
+  /** A payment known to be charged can't go back to failed or unknown. */
+  setCard(id: string, status: CardStatus, data: Pick<CardPayment, "note" | "cloverId" | "saleId">): Promise<void>;
+  /** Payments that were started but whose outcome isn't known. */
+  openCards(): Promise<CardPayment[]>;
+  kvGet(key: string): Promise<string | null>;
+  kvSet(key: string, value: string | null): Promise<void>;
+  lock(name: string, seconds: number): Promise<boolean>;
+  unlock(name: string): Promise<void>;
   addExpense(input: ExpenseInput): Promise<Expense>;
   listCustomers(): Promise<Customer[]>;
   getCustomer(id: number): Promise<Customer | null>;
@@ -40,6 +56,13 @@ export interface Store {
 export class UserError extends Error {}
 
 const SKU_TAKEN = "That SKU is already used by another product.";
+/** Statuses a card payment may move to `s` from. */
+const CARD_FROM: Record<CardStatus, CardStatus[]> = {
+  new: [], pending: ["new"], unknown: ["pending", "unknown"], failed: ["pending", "unknown"],
+  approved: ["pending", "unknown", "failed", "approved"], done: ["approved", "done"],
+};
+/** A machine payment can take over two minutes; only then is a pending one worth worrying about. */
+const CARD_WAIT_MS = 4 * 60_000;
 const ALREADY_LIVE = "The store is already live, so its data can't be cleared here.";
 const NAME_TAKEN = "A customer with that name already exists.";
 const HAS_INVOICES = "This customer has invoices, so they can't be deleted.";
@@ -56,7 +79,7 @@ const typedName = (input: CheckoutInput) => {
   return n.toLowerCase() === WALK_IN.toLowerCase() ? "" : n;
 };
 
-function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]) {
+function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]): Priced {
   const items = input.lines
     .filter((l) => l.qty > 0)
     .map((l) => {
@@ -74,11 +97,13 @@ function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]
 
 /* ----------------------- LOCAL DEVELOPMENT (memory) ------------------------------ */
 function memoryStore(): Store {
-  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings };
+  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string> };
   const db = (g.__tiles ??= buildSeed());
   const adj = (g.__adj ??= []);
   const customers = (g.__customers ??= buildCustomers(db.sales));
   const settings = (g.__settings ??= { ...DEFAULT_SETTINGS });
+  const cards = (g.__cards ??= new Map()), saleOf = (g.__saleOf ??= new Map<string, number>()), kv = (g.__kv ??= new Map<string, string>());
+  const locks = new Map<string, number>();
   const cust = (id: number) => { const c = customers.find((x) => x.id === id); if (!c) throw new UserError("Customer not found"); return c; };
   const byName = (name: string) => customers.find((c) => c.name.toLowerCase() === name.toLowerCase());
   const addCustomer = (input: CustomerInput) => {
@@ -102,11 +127,23 @@ function memoryStore(): Store {
     async listSales() { return db.sales; },
     async getSale(id) { return db.sales.find((s) => s.id === id) ?? null; },
     async listExpenses() { return db.expenses; },
-    async createSale(input) {
-      const priced = priceLines(input, db.products, settings.taxes);
+    async quote(input) { if (input.customerId) cust(input.customerId); return priceLines(input, db.products, settings.taxes); },
+    async addCard(c) { cards.set(c.id, c); },
+    async getCard(id) { const c = cards.get(id); return c ? { ...c } : null; },
+    async claimCard(id) { const c = cards.get(id); if (c?.status !== "new") return false; c.status = "pending"; return true; },
+    async setCard(id, status, data) { const c = cards.get(id); if (c && CARD_FROM[status].includes(c.status)) Object.assign(c, data, { status }); },
+    async openCards() { return [...cards.values()].filter((c) => c.status === "unknown" || c.status === "approved" || (c.status === "pending" && Date.now() - +new Date(c.createdAt) > CARD_WAIT_MS)); },
+    async kvGet(key) { return kv.get(key) ?? null; },
+    async kvSet(key, value) { if (value === null) kv.delete(key); else kv.set(key, value); },
+    async lock(name, seconds) { if ((locks.get(name) ?? 0) > Date.now()) return false; locks.set(name, Date.now() + seconds * 1000); return true; },
+    async unlock(name) { locks.delete(name); },
+    async createSale(input, card) {
+      const made = card && db.sales.find((s) => s.id === saleOf.get(card.id));
+      if (made) return made;
+      const priced = card?.priced ?? priceLines(input, db.products, settings.taxes);
       const name = typedName(input);
       let c: Customer | null = null;
-      if (input.customerId) c = cust(input.customerId);
+      if (input.customerId && (!card || customers.some((x) => x.id === input.customerId))) c = cust(input.customerId);
       else if (name) {
         c = byName(name) ?? addCustomer({ name, phone: input.customerPhone, email: "", address: "", notes: "" });
         c.phone ||= input.customerPhone;
@@ -116,8 +153,9 @@ function memoryStore(): Store {
         id, invoiceNo: `INV-${String(id).padStart(5, "0")}`, createdAt: new Date().toISOString(),
         customerId: c?.id ?? null, customer: c?.name ?? WALK_IN, paymentMethod: input.paymentMethod, paymentRef: input.paymentRef, ...priced,
       };
-      for (const i of priced.items) db.products.find((p) => p.id === i.productId)!.stock -= i.qty;
+      for (const i of priced.items) { const p = db.products.find((x) => x.id === i.productId); if (p) p.stock -= i.qty; }
       db.sales.push(sale);
+      if (card) saleOf.set(card.id, id);
       return sale;
     },
     async listCustomers() { return customers.map((c) => ({ ...c })); },
@@ -245,6 +283,12 @@ function neonStore(url: string): Store {
       order by lower(trim(customer)), created_at on conflict do nothing`);
     await q(`update sales s set customer_id = c.id from customers c
       where s.customer_id is null and lower(trim(s.customer)) = lower(c.name) and lower(trim(s.customer)) <> 'walk-in'`);
+    await q(`create table if not exists card_payments (id text primary key, status text not null, data jsonb not null, created_at timestamptz not null default now())`);
+    await q(`create index if not exists card_payments_open on card_payments(status) where status in ('pending', 'unknown', 'approved')`);
+    await q(`create table if not exists kv (key text primary key, value text not null)`);
+    await q(`create table if not exists locks (name text primary key, until timestamptz not null)`);
+    await q(`alter table sales add column if not exists card_payment_id text`);
+    await q(`create unique index if not exists sales_card_payment on sales(card_payment_id)`);
     await loadSettings();
   });
   const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505";
@@ -260,6 +304,9 @@ function neonStore(url: string): Store {
   type CustomerRow = { id: number; name: string; phone: string; email: string; address: string; notes: string; created_at: string };
   const mapCustomer = (r: CustomerRow): Customer => ({ id: r.id, name: r.name, phone: r.phone, email: r.email, address: r.address, notes: r.notes, createdAt: r.created_at });
   const CUSTOMER_COLS = `id, name, phone, email, address, notes, to_char(created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at`;
+
+  type CardRow = { id: string; status: CardStatus; data: Omit<CardPayment, "id" | "status" | "createdAt">; created_at: string | Date };
+  const mapCard = (r: CardRow): CardPayment => ({ ...r.data, id: r.id, status: r.status, createdAt: new Date(r.created_at).toISOString() });
 
   const self: Store = {
     async getSettings() { await ready; return loadSettings(); },
@@ -283,27 +330,56 @@ function neonStore(url: string): Store {
         `select id, to_char(date,'YYYY-MM-DD') date, vendor, kind, category, description, amount_cents, product_id, qty from expenses order by date, id`);
       return rows.map((r) => ({ id: r.id, date: r.date, vendor: r.vendor, kind: r.kind as Expense["kind"], category: r.category, description: r.description, amountCents: r.amount_cents, productId: r.product_id, qty: r.qty }));
     },
-    async createSale(input) {
+    async quote(input) {
       await ready;
-      const priced = priceLines(input, await self.listProducts(), (await loadSettings()).taxes);
+      if (input.customerId && !(await self.getCustomer(input.customerId))) throw new UserError("Customer not found");
+      return priceLines(input, await self.listProducts(), (await loadSettings()).taxes);
+    },
+    async addCard({ id, status, createdAt, ...data }) { await ready; await q(`insert into card_payments(id, status, data, created_at) values ($1,$2,$3::jsonb,$4)`, [id, status, JSON.stringify(data), createdAt]); },
+    async getCard(id) { await ready; const r = await q<CardRow>(`select * from card_payments where id = $1`, [id]); return r[0] ? mapCard(r[0]) : null; },
+    async claimCard(id) { await ready; return (await q(`update card_payments set status = 'pending' where id = $1 and status = 'new' returning id`, [id])).length > 0; },
+    async setCard(id, status, data) { await ready; await q(`update card_payments set status = $2, data = data || $3::jsonb where id = $1 and status = any($4::text[])`, [id, status, JSON.stringify(data), CARD_FROM[status]]); },
+    async openCards() {
+      await ready;
+      return (await q<CardRow>(`select * from card_payments where status in ('unknown', 'approved') or (status = 'pending' and created_at < $1) order by created_at`, [new Date(Date.now() - CARD_WAIT_MS).toISOString()])).map(mapCard);
+    },
+    async kvGet(key) { await ready; return (await q<{ value: string }>(`select value from kv where key = $1`, [key]))[0]?.value ?? null; },
+    async kvSet(key, value) {
+      await ready;
+      if (value === null) await q(`delete from kv where key = $1`, [key]);
+      else await q(`insert into kv(key, value) values ($1,$2) on conflict (key) do update set value = excluded.value`, [key, value]);
+    },
+    async lock(name, seconds) {
+      await ready;
+      return (await q(`insert into locks(name, until) values ($1, now() + make_interval(secs => $2::int)) on conflict (name) do update set until = excluded.until where locks.until < now() returning name`, [name, seconds])).length > 0;
+    },
+    async unlock(name) { await ready; await q(`delete from locks where name = $1`, [name]); },
+    async createSale(input, card) {
+      await ready;
+      const made = async () => { const r = await q<SaleRow>(`${SALE_SELECT} where s.card_payment_id = $1`, [card?.id]); return r[0] ? mapSale(r[0]) : null; };
+      const before = card && (await made());
+      if (before) return before;
+      const priced = card?.priced ?? priceLines(input, await self.listProducts(), (await loadSettings()).taxes);
       const picked = input.customerId ? await self.getCustomer(input.customerId) : null;
-      if (input.customerId && !picked) throw new UserError("Customer not found");
+      if (input.customerId && !picked && !card) throw new UserError("Customer not found");
       // One atomic statement: find or add the customer, insert sale, insert lines, deduct stock.
       const rows = await q<{ id: number }>(
         `with n as (select nextval('sales_id_seq') id),
          cust as (insert into customers(name, phone) select $11::text, $12::text where $10::int is null and $11::text <> ''
                   on conflict (lower(name)) do update set phone = case when customers.phone = '' then excluded.phone else customers.phone end
                   returning id, name),
-         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes)
-                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb from n returning id),
+         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes, card_payment_id)
+                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb, $16::text from n returning id),
          li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents, list_price_cents)
                 select ins.id, x.pid, x.q, x.pr, x.c, x.lp from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[],$13::int[]) as x(pid,q,pr,c,lp) returning product_id, qty),
          upd as (update products p set stock = p.stock - li.qty from li where p.id = li.product_id returning p.id)
          select id from ins`,
         [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
          priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
-         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes)],
-      );
+         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes), card?.id ?? null],
+      ).catch((e) => { if (card && isUnique(e)) return null; throw e; });
+      // two requests recorded the same card payment at once: the other one won
+      if (!rows) return (await made())!;
       return (await self.getSale(rows[0].id))!;
     },
     async listCustomers() { await ready; return (await q<CustomerRow>(`select ${CUSTOMER_COLS} from customers order by id`)).map(mapCustomer); },
