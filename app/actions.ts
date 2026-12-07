@@ -2,6 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { bestSellers, type BestSeller } from "@/lib/analytics";
+import { validDiscount } from "@/lib/discount";
 import { requireUser } from "@/lib/auth";
 import { getStore, UserError } from "@/lib/store";
 import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
@@ -57,8 +58,9 @@ const refresh = () => revalidatePath("/", "layout");
 /* ------------------------------ sales / expenses ------------------------------ */
 export async function checkout(input: CheckoutInput) {
   await requireUser();
-  const lines = (input.lines ?? []).map((l) => ({ productId: id(l.productId), qty: Number(l.qty) }));
+  const lines = (input.lines ?? []).map((l) => ({ productId: id(l.productId), qty: Number(l.qty), discount: l.discount ? { kind: l.discount.kind, value: Number(l.discount.value) } : undefined }));
   if (lines.some((l) => !Number.isInteger(l.qty) || l.qty < 0 || l.qty > 100_000)) throw new Error("Bad quantity");
+  if (lines.some((l) => l.discount && !validDiscount(l.discount))) throw new Error("Bad discount");
   const sale = await getStore().createSale({
     customerId: input.customerId ? id(input.customerId) : null,
     customer: String(input.customer ?? "").slice(0, 200),

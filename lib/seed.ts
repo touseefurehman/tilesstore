@@ -93,7 +93,8 @@ export function buildSeed(now = new Date()) {
         const qty = s.qty[0] + Math.floor(rnd() * (s.qty[1] - s.qty[0] + 1));
         // prices drift up ~4%/yr
         const drift = 1 - 0.04 * yearsAgo;
-        items.push({ productId: p.id, qty, unitPriceCents: Math.round(p.priceCents * drift), unitCostCents: Math.round(p.costCents * (1 - 0.03 * yearsAgo)) });
+        const price = Math.round(p.priceCents * drift);
+        items.push({ productId: p.id, qty, listPriceCents: price, unitPriceCents: price, unitCostCents: Math.round(p.costCents * (1 - 0.03 * yearsAgo)) });
       }
       if (!items.length) continue;
       const subtotal = items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);

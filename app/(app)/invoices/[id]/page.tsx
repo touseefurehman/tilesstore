@@ -12,6 +12,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   const [sale, products] = await Promise.all([store.getSale(+id), store.listProducts()]);
   if (!sale) notFound();
   const customer = sale.customerId ? await store.getCustomer(sale.customerId) : null;
+  const saved = sale.items.reduce((a, i) => a + i.qty * (i.listPriceCents - i.unitPriceCents), 0);
   return (
     <>
       <div className="row noprint" style={{ maxWidth: 760, margin: "0 auto 14px" }}>
@@ -29,9 +30,13 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         {customer && [customer.address, customer.phone, customer.email].filter(Boolean).map((t) => <div key={t} style={{ color: "var(--mute)", whiteSpace: "pre-line" }}>{t}</div>)}
         <table style={{ marginTop: 20 }}>
           <thead><tr><th>Item</th><th className="r">Qty</th><th className="r">Unit price</th><th className="r">Amount</th></tr></thead>
-          <tbody>{sale.items.map((i, k) => { const p = products.find((x) => x.id === i.productId); return <tr key={k}><td>{p?.name}<br /><small style={{ color: "var(--mute)" }}>{p?.sku}</small></td><td className="r">{i.qty} {p ? plural(p.unit) : ""}</td><td className="r">{money(i.unitPriceCents)}</td><td className="r">{money(i.qty * i.unitPriceCents)}</td></tr>; })}</tbody>
+          <tbody>{sale.items.map((i, k) => { const p = products.find((x) => x.id === i.productId); return <tr key={k}><td>{p?.name}<br /><small style={{ color: "var(--mute)" }}>{p?.sku}</small></td><td className="r">{i.qty} {p ? plural(p.unit) : ""}</td><td className="r">{i.unitPriceCents < i.listPriceCents && <><s style={{ color: "var(--mute)" }}>{money(i.listPriceCents)}</s><br /></>}{money(i.unitPriceCents)}</td><td className="r">{money(i.qty * i.unitPriceCents)}</td></tr>; })}</tbody>
         </table>
         <div style={{ marginLeft: "auto", width: 260, marginTop: 16 }}>
+          {saved > 0 && <>
+            <div className="row between"><span>Before discount</span><span>{money(sale.subtotalCents + saved)}</span></div>
+            <div className="row between" style={{ color: "var(--ok)" }}><span>Discount</span><span>−{money(saved)}</span></div>
+          </>}
           <div className="row between"><span>Subtotal</span><span>{money(sale.subtotalCents)}</span></div>
           <div className="row between"><span>Sales tax</span><span>{money(sale.taxCents)}</span></div>
           <div className="row between" style={{ fontWeight: 700, fontSize: 18, marginTop: 6 }}><span>Total paid</span><span>{money(sale.totalCents)}</span></div>

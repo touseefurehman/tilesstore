@@ -113,3 +113,16 @@ body{zoom:var(--z)}
 .picker-list li{display:flex;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:7px;cursor:pointer}
 .picker-list li small{color:var(--mute)}
 .picker-list li.on,.picker-list li:hover{background:#f3f1ec}
+
+/* ---------- POS number pad ---------- */
+.keypad{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+.keypad button{min-height:50px;border:1px solid var(--line);border-radius:9px;background:#fff;font-family:inherit;font-size:20px;font-weight:600;line-height:1;color:var(--ink);cursor:pointer;touch-action:manipulation;user-select:none}
+.keypad button:active{background:#ebe8e1}.keypad button:disabled{opacity:.35;cursor:default}
+.keypad .ok{grid-column:4;grid-row:3/5;background:var(--brand);border-color:var(--brand);color:#fff}.keypad .ok:active{background:var(--brand-d)}
+.pad{background:#f6f5f2;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px}
+.pad .tabs{display:flex;margin:8px 0 0}.pad .tabs button{flex:1;padding:8px 4px}
+.pad-value{font-size:24px;font-weight:700;white-space:nowrap}
+.cart tr.on td{background:#fbf3ee}.cart td{padding:8px 6px}
+.cell{font:inherit;font-weight:600;min-width:48px;min-height:38px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);cursor:pointer}
+.cell.on{border-color:var(--brand);box-shadow:0 0 0 1px var(--brand)}
+.link{font:inherit;font-size:13px;border:0;background:none;padding:4px 0;color:var(--brand);cursor:pointer;text-decoration:underline}

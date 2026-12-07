@@ -1,3 +1,5 @@
+import type { Discount } from "./discount";
+
 export type Product = {
   id: number;
   sku: string;
@@ -26,7 +28,8 @@ export type ExpenseUpdate = Pick<Expense, "date" | "vendor" | "category" | "desc
 export type SaleItem = {
   productId: number;
   qty: number;
-  unitPriceCents: number;
+  listPriceCents: number; // before any discount
+  unitPriceCents: number; // actually charged, after discount
   unitCostCents: number;
 };
 
@@ -75,7 +78,7 @@ export type CheckoutInput = {
   customer: string; // …a name: matched to an existing customer or saved as a new one. Empty = walk-in
   customerPhone: string;
   paymentRef: string;
-  lines: { productId: number; qty: number }[];
+  lines: { productId: number; qty: number; discount?: Discount }[];
 };
 
 export type ExpenseInput = Omit<Expense, "id">;

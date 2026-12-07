@@ -1,5 +1,6 @@
 import "server-only";
 import { neon } from "@neondatabase/serverless";
+import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
 import type { CheckoutInput, Customer, CustomerInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
 import { TAX_RATE, WALK_IN } from "./types";
@@ -50,7 +51,7 @@ function priceLines(input: CheckoutInput, products: Product[]) {
       const p = products.find((x) => x.id === l.productId);
       if (!p || !p.active) throw new UserError("Unknown or archived product");
       if (p.stock < l.qty) throw new UserError(`Not enough stock for ${p.name} (have ${p.stock})`);
-      return { productId: p.id, qty: l.qty, unitPriceCents: p.priceCents, unitCostCents: p.costCents };
+      return { productId: p.id, qty: l.qty, listPriceCents: p.priceCents, unitPriceCents: discounted(p.priceCents, l.discount), unitCostCents: p.costCents };
     });
   if (!items.length) throw new UserError("Cart is empty");
   const subtotalCents = items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);
@@ -231,6 +232,7 @@ function neonStore(url: string): Store {
       id serial primary key, product_id int not null references products(id), delta int not null,
       reason text not null, created_at timestamptz not null default now())`);
     await q(`create index if not exists stock_adjustments_product on stock_adjustments(product_id)`);
+    await q(`alter table sale_items add column if not exists list_price_cents int`); // null = sold before discounts existed
     await q(`create table if not exists customers (
       id serial primary key, name text not null, phone text not null default '', email text not null default '',
       address text not null default '', notes text not null default '', created_at timestamptz not null default now())`);
@@ -252,7 +254,7 @@ function neonStore(url: string): Store {
   const mapProduct = (r: ProductRow): Product => ({ id: r.id, sku: r.sku, name: r.name, category: r.category, unit: r.unit, costCents: r.cost_cents, priceCents: r.price_cents, stock: r.stock, minStock: r.min_stock, active: r.active });
   const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, paymentRef: r.payment_ref, items: r.items ?? [] });
   const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.payment_ref,
-    coalesce((select json_agg(json_build_object('productId', i.product_id, 'qty', i.qty, 'unitPriceCents', i.unit_price_cents, 'unitCostCents', i.unit_cost_cents)) from sale_items i where i.sale_id = s.id), '[]'::json) items
+    coalesce((select json_agg(json_build_object('productId', i.product_id, 'qty', i.qty, 'listPriceCents', coalesce(i.list_price_cents, i.unit_price_cents), 'unitPriceCents', i.unit_price_cents, 'unitCostCents', i.unit_cost_cents)) from sale_items i where i.sale_id = s.id), '[]'::json) items
     from sales s`;
 
   type CustomerRow = { id: number; name: string; phone: string; email: string; address: string; notes: string; created_at: string };
@@ -283,13 +285,13 @@ function neonStore(url: string): Store {
                   returning id, name),
          ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id)
                  select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)) from n returning id),
-         li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents)
-                select ins.id, x.pid, x.q, x.pr, x.c from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[]) as x(pid,q,pr,c) returning product_id, qty),
+         li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents, list_price_cents)
+                select ins.id, x.pid, x.q, x.pr, x.c, x.lp from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[],$13::int[]) as x(pid,q,pr,c,lp) returning product_id, qty),
          upd as (update products p set stock = p.stock - li.qty from li where p.id = li.product_id returning p.id)
          select id from ins`,
         [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
          priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
-         picked?.id ?? null, typedName(input), input.customerPhone],
+         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents)],
       );
       return (await self.getSale(rows[0].id))!;
     },
