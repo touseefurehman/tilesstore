@@ -51,7 +51,10 @@ const cents = (d: number) => Math.round(d * 100);
 export function buildSeed(now = new Date()) {
   const rnd = mulberry32(20240607);
   const products: Product[] = SPECS.map((s, i) => ({
-    id: i + 1, sku: s.sku, name: s.name, category: s.category, unit: s.unit,
+    id: i + 1, sku: s.sku, name: s.name, unit: s.unit, supplier: "",
+    ...(s.category === "Setting Materials"
+      ? { category: "Setting materials", subcategory: s.name.includes("Grout") ? "Grout" : s.name.includes("Thinset") ? "Thinset" : "Tools & spacers" }
+      : { category: "Tile", subcategory: s.category }),
     costCents: cents(s.cost), priceCents: cents(s.price),
     // a few products are deliberately left low so the alerts have something to show
     stock: KEEP_LOW.has(s.sku) || s.demand < 3 ? s.stock : s.stock * 4,
@@ -103,7 +106,7 @@ export function buildSeed(now = new Date()) {
       sales.push({
         id: saleId, invoiceNo: `INV-${String(saleId).padStart(5, "0")}`, createdAt: created.toISOString(),
         customerId: null, customer: CUSTOMERS[Math.floor(rnd() * CUSTOMERS.length)], subtotalCents: subtotal, taxCents: tax, taxes: [{ name: "Sales tax", pct: 8, cents: tax }],
-        totalCents: subtotal + tax, paymentMethod: "card", paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items,
+        totalCents: subtotal + tax, paymentMethod: "card", paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items, accountId: null, discountBy: "",
       });
       saleId++;
     }

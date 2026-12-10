@@ -21,7 +21,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const list = all
     .filter((p) => (show === "all" ? true : show === "archived" ? !p.active : p.active))
     .filter((p) => !sp.cat || p.category === sp.cat)
-    .filter((p) => !q || `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(q))
+    .filter((p) => !q || `${p.name} ${p.sku} ${p.category} ${p.subcategory} ${p.supplier}`.toLowerCase().includes(q))
     .filter((p) => !sp.stock || (sp.stock === "out" ? p.stock <= 0 : (sp.stock === "low") === p.stock <= p.minStock))
     .sort(order[sp.sort] ?? order.cat);
   const tab = (v: string, label: string) => {
@@ -39,7 +39,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           <h1>Products</h1>
           <p className="sub">Add, edit, re-price, adjust stock and archive the products you sell.</p>
         </div>
-        <Link className="btn" href="/manage/products/new">+ Add product</Link>
+        <div className="row"><Link className="btn ghost" href="/manage/import">Read supplier invoice</Link><Link className="btn" href="/manage/products/new">+ Add product</Link></div>
       </div>
 
       <div className="grid g4" style={{ marginBottom: 16 }}>
@@ -60,12 +60,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           <div className="tabs" style={{ margin: 0 }}>{tab("active", "Active")}{tab("archived", "Archived")}{tab("all", "All")}</div>
         </div>
         <table>
-          <thead><tr><th>Product</th><th>Category</th><th className="r">Stock</th><th className="r">Min</th><th className="r">Cost</th><th className="r">Price</th><th className="r">Margin</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Product</th><th>Category</th><th>Supplier</th><th className="r">Stock</th><th className="r">Min</th><th className="r">Cost</th><th className="r">Price</th><th className="r">Margin</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {list.map((p) => (
               <tr key={p.id} style={p.active ? undefined : { opacity: 0.6 }}>
                 <td><Link href={`/manage/products/${p.id}`}><b>{p.name}</b></Link><br /><small style={{ color: "var(--mute)" }}>{p.sku}</small></td>
-                <td>{p.category}</td>
+                <td>{p.category}{p.subcategory && <><br /><small className="mute">{p.subcategory}</small></>}</td>
+                <td>{p.supplier || <span className="mute">—</span>}</td>
                 <td className="r"><b>{num(p.stock)}</b> <small>{plural(p.unit)}</small></td>
                 <td className="r">{p.minStock}</td>
                 <td className="r">{money(p.costCents)}</td>
@@ -75,7 +76,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
                 <td className="r"><Link className="btn ghost sm" href={`/manage/products/${p.id}`}>Manage</Link></td>
               </tr>
             ))}
-            {!list.length && <tr><td colSpan={9} style={{ color: "var(--mute)", textAlign: "center", padding: 30 }}>No products match.</td></tr>}
+            {!list.length && <tr><td colSpan={10} style={{ color: "var(--mute)", textAlign: "center", padding: 30 }}>No products match.</td></tr>}
           </tbody>
         </table>
       </div>

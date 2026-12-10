@@ -2,7 +2,14 @@ import type { Product } from "@/lib/types";
 
 const UNITS = ["box", "bag", "pack", "piece", "sq ft", "pail", "roll"];
 
-export function ProductFields({ p, categories, withStock }: { p?: Product; categories: string[]; withStock?: boolean }) {
+/** Lists offered while typing, taken from the products already saved. */
+export const productLists = (products: Product[]) => {
+  const u = (f: (p: Product) => string) => [...new Set(products.map(f).filter(Boolean))].sort();
+  return { categories: u((p) => p.category), subcategories: u((p) => p.subcategory), suppliers: u((p) => p.supplier) };
+};
+
+export function ProductFields({ p, lists, withStock }: { p?: Product; lists: ReturnType<typeof productLists>; withStock?: boolean }) {
+  const { categories, subcategories, suppliers } = lists;
   const d = (c: number | undefined) => (c === undefined ? "" : (c / 100).toFixed(2));
   return (
     <>
@@ -14,8 +21,20 @@ export function ProductFields({ p, categories, withStock }: { p?: Product; categ
       <div className="grid g2" style={{ marginTop: 10 }}>
         <div>
           <label>Category</label>
-          <input name="category" required maxLength={80} list="categories" defaultValue={p?.category} />
+          <input name="category" required maxLength={80} list="categories" placeholder="e.g. Tile, Setting materials" defaultValue={p?.category} />
           <datalist id="categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+        </div>
+        <div>
+          <label>Type (optional)</label>
+          <input name="subcategory" maxLength={80} list="subcategories" placeholder="e.g. Porcelain, Grout" defaultValue={p?.subcategory} />
+          <datalist id="subcategories">{subcategories.map((c) => <option key={c} value={c} />)}</datalist>
+        </div>
+      </div>
+      <div className="grid g2" style={{ marginTop: 10 }}>
+        <div>
+          <label>Supplier</label>
+          <input name="supplier" maxLength={120} list="suppliers" defaultValue={p?.supplier} />
+          <datalist id="suppliers">{suppliers.map((c) => <option key={c} value={c} />)}</datalist>
         </div>
         <div>
           <label>Sold by (unit)</label>

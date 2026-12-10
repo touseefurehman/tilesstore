@@ -6,6 +6,8 @@ const config: NextConfig = {
     // Keep visited pages in the browser's router cache for 30 s so going back is instant.
     // Every save calls revalidatePath, which clears this cache, so edits show immediately.
     staleTimes: { dynamic: 30, static: 180 },
+    // documents and supplier invoices are uploaded through server actions (4 MB each)
+    serverActions: { bodySizeLimit: "20mb" },
   },
   async headers() {
     return [{

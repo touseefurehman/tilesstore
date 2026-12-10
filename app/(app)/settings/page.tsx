@@ -39,7 +39,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
           <h2>Card machine (Clover) {clover.ready ? <span className="badge b-ok">Connected</span> : <span className="badge b-mute">Not connected</span>} {clover.configured && !clover.live && <span className="badge b-warn">Test mode</span>}</h2>
           {cloverMsg && <div className={cloverMsg === "connected" ? "msg ok" : "msg err"} style={{ margin: "0 0 12px" }}>{cloverMsg === "connected" ? "Clover account connected." : cloverMsg}</div>}
           {!clover.configured ? <p style={{ margin: 0 }}>Clover keys haven&apos;t been added to the server yet. Until then, take card payments on the machine by hand and record them as Card.</p>
-            : !clover.connected ? <><p style={{ marginTop: 0 }}>Sign in to the store&apos;s Clover account to let TileTrack send payments to the machine.</p><a className="btn" href="/api/clover/connect">Connect Clover</a></>
+            : !clover.connected ? <><p style={{ marginTop: 0 }}>Sign in to the store&apos;s Clover account to let Emir send payments to the machine.</p><a className="btn" href="/api/clover/connect">Connect Clover</a></>
             : <>
               <ActionForm action={saveMachine} submit="Save and test" pendingText="Testing…">
                 <label htmlFor="s-dev">Machine serial number</label><input id="s-dev" name="cloverDevice" required maxLength={40} autoComplete="off" defaultValue={clover.device} />

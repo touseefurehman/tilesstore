@@ -5,7 +5,9 @@ export type Product = {
   id: number;
   sku: string;
   name: string;
-  category: string;
+  category: string; // e.g. Tile, Setting materials
+  subcategory: string; // e.g. Porcelain, Grout ("" = none)
+  supplier: string;
   unit: string; // box, bag, pack
   costCents: number;
   priceCents: number;
@@ -62,7 +64,26 @@ export type Sale = {
   paymentMethod: PaymentMethod;
   paymentRef: string;
   items: SaleItem[];
+  accountId: number | null; // open-account invoice this sale was charged to
+  discountBy: string; // who signed off a price change ("" = none)
 };
+
+/** An open-account invoice: sales on account compile here until the customer pays. */
+export type Account = {
+  id: number;
+  customerId: number;
+  customer: string;
+  openedAt: string; // ISO
+  closedAt: string | null; // ISO, set when paid
+  paidMethod: string;
+  paidRef: string;
+};
+export const ACCOUNT_DUE_DAYS = 30;
+export const accountNo = (id: number) => `ACC-${String(id).padStart(5, "0")}`;
+export const isPastDue = (a: Account, now = Date.now()) => !a.closedAt && now - +new Date(a.openedAt) > ACCOUNT_DUE_DAYS * 86400000;
+
+export type DocFolder = { id: number; name: string; parentId: number | null; createdAt: string };
+export type DocFile = { id: number; folderId: number | null; name: string; mime: string; size: number; note: string; createdAt: string };
 
 export type Expense = {
   id: number;
@@ -82,12 +103,13 @@ export type CheckoutInput = {
   customerPhone: string;
   paymentMethod: PaymentMethod;
   paymentRef: string;
+  discountBy?: string;
   lines: { productId: number; qty: number; discount?: Discount }[];
 };
 
 export type ExpenseInput = Omit<Expense, "id">;
 
-export const PAYMENT_METHODS = { cash: "Cash", card: "Card", check: "Cheque", other: "Other" } as const;
+export const PAYMENT_METHODS = { cash: "Cash", card: "Card", check: "Cheque", account: "Open account", other: "Other" } as const;
 export type PaymentMethod = keyof typeof PAYMENT_METHODS;
 export const isPaymentMethod = (v: unknown): v is PaymentMethod => typeof v === "string" && Object.hasOwn(PAYMENT_METHODS, v);
 

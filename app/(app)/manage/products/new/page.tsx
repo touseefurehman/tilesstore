@@ -2,19 +2,20 @@ import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { createProduct } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
-import { ProductFields } from "../ProductFields";
+import { ProductFields, productLists } from "../ProductFields";
 
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
-  const categories = [...new Set((await getStore().listProducts()).map((p) => p.category))].sort();
+  const lists = productLists(await getStore().listProducts());
   return (
     <>
       <p><Link href="/manage/products" style={{ color: "var(--mute)" }}>← All products</Link></p>
       <h1>Add product</h1>
       <p className="sub">It appears in the POS, inventory forecast and reports right away.</p>
+      <div className="note form-narrow" style={{ marginBottom: 16 }}>Have a supplier invoice? <Link href="/manage/import"><u>Read it from a PDF or photo</u></Link> to add its products and stock in one go.</div>
       <ActionForm action={createProduct} submit="Create product" className="card form-narrow">
-        <ProductFields categories={categories} withStock />
+        <ProductFields lists={lists} withStock />
       </ActionForm>
     </>
   );

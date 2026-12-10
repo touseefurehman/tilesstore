@@ -4,7 +4,7 @@ import { getStore } from "@/lib/store";
 import { adjustStock, deleteProduct, setProductActive, updateProduct } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { money, num, plural, dateShort } from "@/lib/format";
-import { ProductFields } from "../ProductFields";
+import { ProductFields, productLists } from "../ProductFields";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   const p = products.find((x) => x.id === Number(id));
   if (!p) notFound();
   const history = await store.listAdjustments(p.id);
-  const categories = [...new Set(products.map((x) => x.category))].sort();
+  const lists = productLists(products);
 
   const yearAgo = Date.now() - 365 * 864e5;
   let sold12 = 0, revenue12 = 0, profit12 = 0;
@@ -32,7 +32,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
       <div className="row between wrap">
         <div>
           <h1>{p.name} {!p.active && <span className="badge b-mute">Archived</span>}</h1>
-          <p className="sub">{p.sku} · {p.category} · sold by the {p.unit}</p>
+          <p className="sub">{p.sku} · {[p.category, p.subcategory].filter(Boolean).join(" › ")} · sold by the {p.unit}{p.supplier && ` · from ${p.supplier}`}</p>
         </div>
       </div>
 
@@ -46,7 +46,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
       <div className="grid g2" style={{ alignItems: "start" }}>
         <ActionForm action={updateProduct} submit="Save changes" className="card">
           <h2>Details & pricing</h2>
-          <ProductFields p={p} categories={categories} />
+          <ProductFields p={p} lists={lists} />
           <p style={{ fontSize: 12, color: "var(--mute)", margin: "10px 0 0" }}>Price changes apply to new sales only; past invoices keep the price they were sold at.</p>
         </ActionForm>
 

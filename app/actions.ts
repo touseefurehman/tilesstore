@@ -9,6 +9,7 @@ import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
 import { validTimezone } from "@/lib/settings";
 import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
+import { readInvoice, type ReadInvoice } from "@/lib/reader";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -91,6 +92,8 @@ function productInput(f: FormData): ProductInput {
     sku: str(f, "sku", "SKU", 40).toUpperCase(),
     name: str(f, "name", "Name"),
     category: str(f, "category", "Category", 80),
+    subcategory: optStr(f, "subcategory", 80),
+    supplier: optStr(f, "supplier", 120),
     unit: str(f, "unit", "Unit", 30).toLowerCase(),
     costCents,
     priceCents,
@@ -210,6 +213,135 @@ export async function deleteCustomer(_: FormState, f: FormData): Promise<FormSta
   });
   if (r.error) return r;
   redirect("/customers?deleted=1");
+}
+
+/* ------------------------------ open accounts ------------------------------ */
+export async function closeAccount(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    if (f.get("paid") !== "1") throw new Invalid("Tick the box to confirm the payment was received.");
+    const method = str(f, "method", "Payment method", 40);
+    await getStore().closeAccount(id(f.get("id")), method, optStr(f, "ref", 100));
+    refresh();
+    return { ok: "Marked as paid. The customer's next sale on account starts a new invoice." };
+  });
+}
+
+/* ------------------------------ supplier invoices ------------------------------ */
+const MAX_UPLOAD = 4 * 1024 * 1024;
+const fileOf = (f: FormData) => {
+  const file = f.get("file");
+  if (!(file instanceof File) || !file.size) throw new Invalid("Choose a file.");
+  if (file.size > MAX_UPLOAD) throw new Invalid("The file is too big (4 MB at most).");
+  return file;
+};
+
+export async function scanSupplierInvoice(f: FormData): Promise<{ error?: string; data?: ReadInvoice }> {
+  let data: ReadInvoice | undefined;
+  const r = await guarded(async () => {
+    const file = fileOf(f);
+    data = await readInvoice(Buffer.from(await file.arrayBuffer()).toString("base64"), file.type);
+  });
+  return r.error ? { error: r.error } : { data };
+}
+
+export type PurchaseLine = {
+  productId: number | null;
+  newProduct?: { name: string; sku: string; category: string; subcategory: string; unit: string; priceCents: number; minStock: number };
+  qty: number;
+  unitCostCents: number;
+  updateCost: boolean;
+};
+
+/** Records a supplier invoice: adds new products, then one inventory purchase per line (which adds the stock). */
+export async function savePurchase(input: { supplier: string; date: string; invoiceNo: string; lines: PurchaseLine[] }): Promise<FormState> {
+  return guarded(async () => {
+    const supplier = String(input.supplier ?? "").trim().slice(0, 120);
+    const ref = String(input.invoiceNo ?? "").trim().slice(0, 60);
+    if (!supplier) throw new Invalid("Enter the supplier.");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.date))) throw new Invalid("Enter a valid date.");
+    const lines = Array.isArray(input.lines) ? input.lines : [];
+    if (!lines.length) throw new Invalid("There are no lines to save.");
+    for (const [n, l] of lines.entries()) {
+      if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > 1_000_000) throw new Invalid(`Line ${n + 1}: quantity must be a whole number.`);
+      if (!Number.isInteger(l.unitCostCents) || l.unitCostCents < 0) throw new Invalid(`Line ${n + 1}: enter the unit cost.`);
+      if (!l.productId && !l.newProduct) throw new Invalid(`Line ${n + 1}: pick a product or add it as new.`);
+      if (l.newProduct && (!l.newProduct.name?.trim() || !l.newProduct.sku?.trim() || !l.newProduct.category?.trim() || !l.newProduct.unit?.trim())) throw new Invalid(`Line ${n + 1}: the new product needs a name, SKU, category and unit.`);
+      if (l.newProduct && (!Number.isInteger(l.newProduct.priceCents) || l.newProduct.priceCents < 0)) throw new Invalid(`Line ${n + 1}: enter a selling price.`);
+    }
+    const store = getStore();
+    const products = await store.listProducts();
+    let added = 0;
+    for (const l of lines) {
+      let pid = l.productId;
+      const np = l.newProduct;
+      if (!pid && np) {
+        const p = await store.createProduct({
+          sku: np.sku.trim().toUpperCase().slice(0, 40), name: np.name.trim().slice(0, 200), category: np.category.trim().slice(0, 80), subcategory: String(np.subcategory ?? "").trim().slice(0, 80),
+          unit: np.unit.trim().toLowerCase().slice(0, 30), supplier, costCents: l.unitCostCents, priceCents: np.priceCents, minStock: Math.max(0, Math.floor(Number(np.minStock) || 0)), stock: 0,
+        });
+        pid = p.id;
+        added++;
+      } else if (pid && l.updateCost) {
+        const p = products.find((x) => x.id === pid);
+        if (!p) throw new Invalid("A chosen product no longer exists.");
+        await store.updateProduct(p.id, { ...p, costCents: l.unitCostCents, supplier: p.supplier || supplier });
+      }
+      const p = (await store.listProducts()).find((x) => x.id === pid)!;
+      await store.addExpense({
+        date: input.date, vendor: supplier, kind: "inventory", category: "Inventory purchase",
+        description: `${ref ? `${ref} · ` : ""}${l.qty} × ${p.name}`.slice(0, 500), amountCents: l.qty * l.unitCostCents, productId: p.id, qty: l.qty,
+      });
+    }
+    refresh();
+    return { ok: `Saved ${lines.length} line${lines.length === 1 ? "" : "s"}${added ? `, including ${added} new product${added === 1 ? "" : "s"}` : ""}. Stock is updated.` };
+  });
+}
+
+/* ------------------------------ documents ------------------------------ */
+const folderId = (v: FormDataEntryValue | null) => (v === null || v === "" ? null : id(v));
+
+export async function uploadDocs(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    const files = f.getAll("files").filter((x): x is File => x instanceof File && x.size > 0);
+    if (!files.length) throw new Invalid("Choose at least one file.");
+    if (files.some((x) => x.size > MAX_UPLOAD)) throw new Invalid("Each file can be 4 MB at most.");
+    const folder = folderId(f.get("folder")), note = optStr(f, "note");
+    for (const file of files)
+      await getStore().addDoc({ folderId: folder, name: file.name.slice(0, 200), mime: file.type || "application/octet-stream", size: file.size, note }, Buffer.from(await file.arrayBuffer()).toString("base64"));
+    refresh();
+    return { ok: `Uploaded ${files.length} file${files.length === 1 ? "" : "s"}.` };
+  });
+}
+
+export async function createFolder(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().createFolder(str(f, "name", "Folder name", 80), folderId(f.get("parent")));
+    refresh();
+    return { ok: "Folder created." };
+  });
+}
+
+export async function deleteFolder(_: FormState, f: FormData): Promise<FormState> {
+  const r = await guarded(async () => { await getStore().deleteFolder(id(f.get("id"))); refresh(); });
+  if (r.error) return r;
+  const parent = String(f.get("parent") ?? "");
+  redirect(parent ? `/documents?folder=${parent}` : "/documents");
+}
+
+export async function moveDoc(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().moveDoc(id(f.get("id")), folderId(f.get("folder")));
+    refresh();
+    return { ok: "Moved." };
+  });
+}
+
+export async function deleteDoc(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().deleteDoc(id(f.get("id")));
+    refresh();
+    return { ok: "Deleted." };
+  });
 }
 
 /* ------------------------------- dashboard ------------------------------- */

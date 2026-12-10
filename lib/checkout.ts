@@ -16,6 +16,7 @@ export function parseCheckout(raw: CheckoutInput): CheckoutInput {
     customerPhone: String(raw.customerPhone ?? "").trim().slice(0, 40),
     paymentMethod: raw.paymentMethod,
     paymentRef: String(raw.paymentRef ?? "").trim().slice(0, 100),
+    discountBy: String(raw.discountBy ?? "").trim().slice(0, 60),
     lines,
   };
 }

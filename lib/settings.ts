@@ -15,8 +15,8 @@ export type Settings = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
-  businessName: "Your store name", address: "", phone: "", email: "", province: "ON", taxes: PROVINCES.ON.taxes, taxNumber: "",
-  invoiceNote: "Thank you for your business!", timezone: PROVINCES.ON.timezone, cloverDevice: "", live: false,
+  businessName: "Emir Tiles", address: "", phone: "", email: "", province: "AB", taxes: PROVINCES.AB.taxes, taxNumber: "",
+  invoiceNote: "Thank you for your business!", timezone: PROVINCES.AB.timezone, cloverDevice: "", live: false,
 };
 
 export const validTimezone = (tz: string) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };

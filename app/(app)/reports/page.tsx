@@ -31,7 +31,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const slow = [...window].filter((s) => s.product.stock > 0).sort((a, b) => a.revenue - b.revenue).slice(0, 5);
   const profit = [...window].sort((a, b) => b.profit - a.profit).slice(0, 5);
   const y = yoy(sales, now);
-  const colors = ["#a39d8f", "#2b6cb0", "#b4532a"];
+  const colors = ["#a39d8f", "#2b6cb0", "#820019"];
   const yoySeries = y.years.map((yr, i) => ({ name: String(yr), color: colors[i], values: y.data[yr] }));
   const winLabel = picked ? rangeLabel(sp) : period === "yearly" ? "last 12 months" : period === "quarterly" ? "last 6 months" : "last 3 months";
   const pct = (a: number, b: number) => (b ? `${a >= b ? "▲" : "▼"} ${Math.abs(((a - b) / b) * 100).toFixed(0)}%` : "");
@@ -59,7 +59,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
 
       <div className="card" style={{ marginTop: 16 }}>
         <h2>Revenue, cost & profit — {period}</h2>
-        <ComboChart labels={bs.map((b) => b.label)} bars={[{ name: "Revenue", color: "#b4532a", values: bs.map((b) => b.revenue) }, { name: "Cost of goods", color: "#8a8478", values: bs.map((b) => b.cost) }]} lines={[{ name: "Profit", color: "#2f7d4f", values: bs.map((b) => b.profit) }]} />
+        <ComboChart labels={bs.map((b) => b.label)} bars={[{ name: "Revenue", color: "#820019", values: bs.map((b) => b.revenue) }, { name: "Cost of goods", color: "#8a8478", values: bs.map((b) => b.cost) }]} lines={[{ name: "Profit", color: "#2f7d4f", values: bs.map((b) => b.profit) }]} />
       </div>
 
       <div className="grid g3" style={{ marginTop: 16 }}>

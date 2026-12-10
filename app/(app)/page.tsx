@@ -40,7 +40,7 @@ export default async function Dashboard() {
       <div className="grid split-wide" style={{ marginTop: 16 }}>
         <div className="card">
           <div className="row between"><h2>Revenue vs profit — last 12 months</h2><Link className="btn ghost sm" href="/reports">Full reports</Link></div>
-          <ComboChart labels={months.map((m) => m.label)} bars={[{ name: "Revenue", color: "#b4532a", values: months.map((m) => m.revenue) }]} lines={[{ name: "Profit", color: "#2f7d4f", values: months.map((m) => m.profit) }]} />
+          <ComboChart labels={months.map((m) => m.label)} bars={[{ name: "Revenue", color: "#820019", values: months.map((m) => m.revenue) }]} lines={[{ name: "Profit", color: "#2f7d4f", values: months.map((m) => m.profit) }]} />
         </div>
         <div className="card">
           <div className="row between"><h2>Low-stock alerts <span className="badge b-bad">{low.length}</span></h2><Link className="btn ghost sm" href="/inventory">Inventory</Link></div>

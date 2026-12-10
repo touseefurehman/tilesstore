@@ -2,7 +2,7 @@ import "server-only";
 import { neon } from "@neondatabase/serverless";
 import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
-import type { CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
+import type { Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
 import { WALK_IN } from "./types";
 import { taxLines, type Tax } from "./tax";
 import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
@@ -49,6 +49,20 @@ export interface Store {
   adjustStock(id: number, delta: number, reason: string): Promise<void>;
   listAdjustments(productId: number): Promise<StockAdjustment[]>;
   updateExpense(id: number, input: ExpenseUpdate): Promise<void>;
+  // open accounts
+  listAccounts(): Promise<Account[]>;
+  /** Marks an open-account invoice as paid. Later sales on account start a new one. */
+  closeAccount(id: number, method: string, ref: string): Promise<void>;
+  // documents
+  listFolders(): Promise<DocFolder[]>;
+  createFolder(name: string, parentId: number | null): Promise<DocFolder>;
+  /** Only allowed when the folder is empty. */
+  deleteFolder(id: number): Promise<void>;
+  listDocs(): Promise<DocFile[]>;
+  addDoc(input: Omit<DocFile, "id" | "createdAt">, base64: string): Promise<DocFile>;
+  getDocData(id: number): Promise<{ doc: DocFile; base64: string } | null>;
+  moveDoc(id: number, folderId: number | null): Promise<void>;
+  deleteDoc(id: number): Promise<void>;
   /** Deleting an inventory purchase also takes its quantity back out of stock. */
   deleteExpense(id: number): Promise<void>;
 }
@@ -66,6 +80,9 @@ const CARD_WAIT_MS = 4 * 60_000;
 const ALREADY_LIVE = "The store is already live, so its data can't be cleared here.";
 const NAME_TAKEN = "A customer with that name already exists.";
 const HAS_INVOICES = "This customer has invoices, so they can't be deleted.";
+const NEED_CUSTOMER = "Choose or type the customer for an open-account sale.";
+const NEED_SIGNOFF = "A price was changed: enter the name or initials of who approved it.";
+const FOLDER_NOT_EMPTY = "Only empty folders can be deleted. Move or delete what is inside first.";
 
 /** Makes dates on the server follow the store's own clock instead of the host's (UTC on Vercel). */
 function applyTimezone(s: Settings) {
@@ -89,6 +106,7 @@ function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]
       return { productId: p.id, qty: l.qty, listPriceCents: p.priceCents, unitPriceCents: discounted(p.priceCents, l.discount), unitCostCents: p.costCents };
     });
   if (!items.length) throw new UserError("Cart is empty");
+  if (items.some((i) => i.unitPriceCents !== i.listPriceCents) && !input.discountBy?.trim()) throw new UserError(NEED_SIGNOFF);
   const subtotalCents = items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);
   const taxes = taxLines(subtotalCents, taxSetting);
   const taxCents = taxes.reduce((a, t) => a + t.cents, 0);
@@ -97,7 +115,9 @@ function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]
 
 /* ----------------------- LOCAL DEVELOPMENT (memory) ------------------------------ */
 function memoryStore(): Store {
-  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string> };
+  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string>; __accounts?: Account[]; __folders?: DocFolder[]; __docs?: (DocFile & { base64: string })[] };
+  const accounts = (g.__accounts ??= []), folders = (g.__folders ??= []), docs = (g.__docs ??= []);
+  const nextId = (list: { id: number }[]) => Math.max(0, ...list.map((x) => x.id)) + 1;
   const db = (g.__tiles ??= buildSeed());
   const adj = (g.__adj ??= []);
   const customers = (g.__customers ??= buildCustomers(db.sales));
@@ -120,7 +140,7 @@ function memoryStore(): Store {
     async saveSettings(input) { Object.assign(settings, input); },
     async startFresh(alsoProducts) {
       if (settings.live) throw new UserError(ALREADY_LIVE);
-      for (const list of [db.sales, db.expenses, customers, adj, ...(alsoProducts ? [db.products] : [])]) list.length = 0;
+      for (const list of [db.sales, db.expenses, customers, adj, accounts, ...(alsoProducts ? [db.products] : [])]) list.length = 0;
       settings.live = true;
     },
     async listProducts() { return db.products.map((p) => ({ ...p })); },
@@ -148,10 +168,18 @@ function memoryStore(): Store {
         c = byName(name) ?? addCustomer({ name, phone: input.customerPhone, email: "", address: "", notes: "" });
         c.phone ||= input.customerPhone;
       }
+      let accountId: number | null = null;
+      if (input.paymentMethod === "account") {
+        if (!c) throw new UserError(NEED_CUSTOMER);
+        let a = accounts.find((x) => x.customerId === c!.id && !x.closedAt);
+        if (!a) accounts.push((a = { id: nextId(accounts), customerId: c.id, customer: c.name, openedAt: new Date().toISOString(), closedAt: null, paidMethod: "", paidRef: "" }));
+        accountId = a.id;
+      }
       const id = Math.max(0, ...db.sales.map((s) => s.id)) + 1;
       const sale: Sale = {
         id, invoiceNo: `INV-${String(id).padStart(5, "0")}`, createdAt: new Date().toISOString(),
         customerId: c?.id ?? null, customer: c?.name ?? WALK_IN, paymentMethod: input.paymentMethod, paymentRef: input.paymentRef, ...priced,
+        accountId, discountBy: input.discountBy?.trim() ?? "",
       };
       for (const i of priced.items) { const p = db.products.find((x) => x.id === i.productId); if (p) p.stock -= i.qty; }
       db.sales.push(sale);
@@ -190,7 +218,7 @@ function memoryStore(): Store {
     async updateProduct(id, input) {
       const p = prod(id);
       skuFree(input.sku, id);
-      Object.assign(p, { sku: input.sku, name: input.name, category: input.category, unit: input.unit, costCents: input.costCents, priceCents: input.priceCents, minStock: input.minStock });
+      Object.assign(p, { sku: input.sku, name: input.name, category: input.category, subcategory: input.subcategory, supplier: input.supplier, unit: input.unit, costCents: input.costCents, priceCents: input.priceCents, minStock: input.minStock });
     },
     async setProductActive(id, active) { prod(id).active = active; },
     async deleteProduct(id) {
@@ -223,6 +251,35 @@ function memoryStore(): Store {
       }
       db.expenses.splice(i, 1);
     },
+    async listAccounts() { return accounts.map((a) => ({ ...a, customer: customers.find((c) => c.id === a.customerId)?.name ?? a.customer })); },
+    async closeAccount(id, method, ref) {
+      const a = accounts.find((x) => x.id === id);
+      if (!a) throw new UserError("Account invoice not found");
+      if (a.closedAt) throw new UserError("This invoice is already paid.");
+      Object.assign(a, { closedAt: new Date().toISOString(), paidMethod: method, paidRef: ref });
+    },
+    async listFolders() { return folders.map((f) => ({ ...f })); },
+    async createFolder(name, parentId) {
+      if (parentId && !folders.some((f) => f.id === parentId)) throw new UserError("Folder not found");
+      const f: DocFolder = { id: nextId(folders), name, parentId, createdAt: new Date().toISOString() };
+      folders.push(f);
+      return { ...f };
+    },
+    async deleteFolder(id) {
+      if (folders.some((f) => f.parentId === id) || docs.some((d) => d.folderId === id)) throw new UserError(FOLDER_NOT_EMPTY);
+      const i = folders.findIndex((f) => f.id === id);
+      if (i >= 0) folders.splice(i, 1);
+    },
+    async listDocs() { return docs.map(({ base64: _, ...d }) => d); },
+    async addDoc(input, base64) {
+      const d = { ...input, id: nextId(docs), createdAt: new Date().toISOString(), base64 };
+      docs.push(d);
+      const { base64: _, ...out } = d;
+      return out;
+    },
+    async getDocData(id) { const d = docs.find((x) => x.id === id); if (!d) return null; const { base64, ...doc } = d; return { doc, base64 }; },
+    async moveDoc(id, folderId) { const d = docs.find((x) => x.id === id); if (!d) throw new UserError("Document not found"); d.folderId = folderId; },
+    async deleteDoc(id) { const i = docs.findIndex((x) => x.id === id); if (i >= 0) docs.splice(i, 1); },
   };
 }
 
@@ -289,21 +346,38 @@ function neonStore(url: string): Store {
     await q(`create table if not exists locks (name text primary key, until timestamptz not null)`);
     await q(`alter table sales add column if not exists card_payment_id text`);
     await q(`create unique index if not exists sales_card_payment on sales(card_payment_id)`);
+    await q(`alter table products add column if not exists supplier text not null default ''`);
+    await q(`alter table products add column if not exists subcategory text not null default ''`);
+    await q(`create table if not exists accounts (
+      id serial primary key, customer_id int not null references customers(id), opened_at timestamptz not null default now(),
+      closed_at timestamptz, paid_method text not null default '', paid_ref text not null default '')`);
+    await q(`create unique index if not exists accounts_open on accounts(customer_id) where closed_at is null`);
+    await q(`alter table sales add column if not exists account_id int references accounts(id)`);
+    await q(`alter table sales add column if not exists discount_by text not null default ''`);
+    await q(`create table if not exists doc_folders (id serial primary key, name text not null, parent_id int references doc_folders(id), created_at timestamptz not null default now())`);
+    await q(`create table if not exists documents (
+      id serial primary key, folder_id int references doc_folders(id), name text not null, mime text not null, size int not null,
+      note text not null default '', data text not null, created_at timestamptz not null default now())`);
     await loadSettings();
   });
   const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505";
 
-  type ProductRow = { id: number; sku: string; name: string; category: string; unit: string; cost_cents: number; price_cents: number; stock: number; min_stock: number; active: boolean };
-  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; taxes: Sale["taxes"] | null; payment_method: Sale["paymentMethod"]; payment_ref: string; items: Sale["items"] | null };
-  const mapProduct = (r: ProductRow): Product => ({ id: r.id, sku: r.sku, name: r.name, category: r.category, unit: r.unit, costCents: r.cost_cents, priceCents: r.price_cents, stock: r.stock, minStock: r.min_stock, active: r.active });
-  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, taxes: r.taxes ?? [{ name: "Sales tax", pct: r.subtotal_cents ? Math.round((r.tax_cents / r.subtotal_cents) * 1000) / 10 : 0, cents: r.tax_cents }], paymentMethod: r.payment_method, paymentRef: r.payment_ref, items: r.items ?? [] });
-  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.taxes, s.payment_method, s.payment_ref,
+  type ProductRow = { id: number; sku: string; name: string; category: string; subcategory: string; supplier: string; unit: string; cost_cents: number; price_cents: number; stock: number; min_stock: number; active: boolean };
+  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; taxes: Sale["taxes"] | null; payment_method: Sale["paymentMethod"]; payment_ref: string; items: Sale["items"] | null; account_id: number | null; discount_by: string };
+  const mapProduct = (r: ProductRow): Product => ({ id: r.id, sku: r.sku, name: r.name, category: r.category, subcategory: r.subcategory ?? "", supplier: r.supplier ?? "", unit: r.unit, costCents: r.cost_cents, priceCents: r.price_cents, stock: r.stock, minStock: r.min_stock, active: r.active });
+  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, taxes: r.taxes ?? [{ name: "Sales tax", pct: r.subtotal_cents ? Math.round((r.tax_cents / r.subtotal_cents) * 1000) / 10 : 0, cents: r.tax_cents }], paymentMethod: r.payment_method, paymentRef: r.payment_ref, items: r.items ?? [], accountId: r.account_id, discountBy: r.discount_by ?? "" });
+  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.taxes, s.payment_method, s.payment_ref, s.account_id, s.discount_by,
     coalesce((select json_agg(json_build_object('productId', i.product_id, 'qty', i.qty, 'listPriceCents', coalesce(i.list_price_cents, i.unit_price_cents), 'unitPriceCents', i.unit_price_cents, 'unitCostCents', i.unit_cost_cents)) from sale_items i where i.sale_id = s.id), '[]'::json) items
     from sales s`;
 
   type CustomerRow = { id: number; name: string; phone: string; email: string; address: string; notes: string; created_at: string };
   const mapCustomer = (r: CustomerRow): Customer => ({ id: r.id, name: r.name, phone: r.phone, email: r.email, address: r.address, notes: r.notes, createdAt: r.created_at });
   const CUSTOMER_COLS = `id, name, phone, email, address, notes, to_char(created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at`;
+
+  const iso = (col: string) => `to_char(${col} at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+  type DocRow = { id: number; folder_id: number | null; name: string; mime: string; size: number; note: string; created_at: string };
+  const DOC_COLS = `id, folder_id, name, mime, size, note, ${iso("created_at")} created_at`;
+  const mapDoc = (r: DocRow): DocFile => ({ id: r.id, folderId: r.folder_id, name: r.name, mime: r.mime, size: r.size, note: r.note, createdAt: r.created_at });
 
   type CardRow = { id: string; status: CardStatus; data: Omit<CardPayment, "id" | "status" | "createdAt">; created_at: string | Date };
   const mapCard = (r: CardRow): CardPayment => ({ ...r.data, id: r.id, status: r.status, createdAt: new Date(r.created_at).toISOString() });
@@ -317,7 +391,7 @@ function neonStore(url: string): Store {
     async startFresh(alsoProducts) {
       await ready;
       if ((await loadSettings()).live) throw new UserError(ALREADY_LIVE);
-      await q(`truncate sale_items, sales, expenses, stock_adjustments, customers${alsoProducts ? ", products" : ""} restart identity`);
+      await q(`truncate sale_items, sales, accounts, expenses, stock_adjustments, customers${alsoProducts ? ", products" : ""} restart identity`);
       await self.saveSettings({ live: true });
       await q(`select setval('sales_id_seq', 1, false), setval('expenses_id_seq', 1, false)`);
     },
@@ -360,23 +434,34 @@ function neonStore(url: string): Store {
       const before = card && (await made());
       if (before) return before;
       const priced = card?.priced ?? priceLines(input, await self.listProducts(), (await loadSettings()).taxes);
-      const picked = input.customerId ? await self.getCustomer(input.customerId) : null;
+      let picked = input.customerId ? await self.getCustomer(input.customerId) : null;
       if (input.customerId && !picked && !card) throw new UserError("Customer not found");
+      let accountId: number | null = null;
+      if (input.paymentMethod === "account") {
+        if (!picked) {
+          const name = typedName(input);
+          if (!name) throw new UserError(NEED_CUSTOMER);
+          picked = mapCustomer((await q<CustomerRow>(`insert into customers(name, phone) values ($1, $2)
+            on conflict (lower(name)) do update set phone = case when customers.phone = '' then excluded.phone else customers.phone end returning ${CUSTOMER_COLS}`, [name, input.customerPhone]))[0]);
+        }
+        await q(`insert into accounts(customer_id) values ($1) on conflict (customer_id) where closed_at is null do nothing`, [picked.id]);
+        accountId = (await q<{ id: number }>(`select id from accounts where customer_id = $1 and closed_at is null`, [picked.id]))[0].id;
+      }
       // One atomic statement: find or add the customer, insert sale, insert lines, deduct stock.
       const rows = await q<{ id: number }>(
         `with n as (select nextval('sales_id_seq') id),
          cust as (insert into customers(name, phone) select $11::text, $12::text where $10::int is null and $11::text <> ''
                   on conflict (lower(name)) do update set phone = case when customers.phone = '' then excluded.phone else customers.phone end
                   returning id, name),
-         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes, card_payment_id)
-                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb, $16::text from n returning id),
+         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes, card_payment_id, account_id, discount_by)
+                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb, $16::text, $17::int, $18::text from n returning id),
          li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents, list_price_cents)
                 select ins.id, x.pid, x.q, x.pr, x.c, x.lp from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[],$13::int[]) as x(pid,q,pr,c,lp) returning product_id, qty),
          upd as (update products p set stock = p.stock - li.qty from li where p.id = li.product_id returning p.id)
          select id from ins`,
         [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
          priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
-         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes), card?.id ?? null],
+         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes), card?.id ?? null, accountId, input.discountBy?.trim() ?? ""],
       ).catch((e) => { if (card && isUnique(e)) return null; throw e; });
       // two requests recorded the same card payment at once: the other one won
       if (!rows) return (await made())!;
@@ -420,19 +505,19 @@ function neonStore(url: string): Store {
       await ready;
       try {
         const rows = await q<ProductRow>(
-          `with ins as (insert into products(sku, name, category, unit, cost_cents, price_cents, stock, min_stock)
-             values ($1,$2,$3,$4,$5,$6,$7,$8) returning *),
+          `with ins as (insert into products(sku, name, category, unit, cost_cents, price_cents, stock, min_stock, subcategory, supplier)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *),
            a as (insert into stock_adjustments(product_id, delta, reason) select id, stock, 'Opening stock' from ins where stock <> 0)
            select * from ins`,
-          [input.sku, input.name, input.category, input.unit, input.costCents, input.priceCents, input.stock ?? 0, input.minStock]);
+          [input.sku, input.name, input.category, input.unit, input.costCents, input.priceCents, input.stock ?? 0, input.minStock, input.subcategory, input.supplier]);
         return mapProduct(rows[0]);
       } catch (e) { if (isUnique(e)) throw new UserError(SKU_TAKEN); throw e; }
     },
     async updateProduct(id, input) {
       await ready;
       try {
-        const r = await q(`update products set sku=$2, name=$3, category=$4, unit=$5, cost_cents=$6, price_cents=$7, min_stock=$8 where id=$1 returning id`,
-          [id, input.sku, input.name, input.category, input.unit, input.costCents, input.priceCents, input.minStock]);
+        const r = await q(`update products set sku=$2, name=$3, category=$4, unit=$5, cost_cents=$6, price_cents=$7, min_stock=$8, subcategory=$9, supplier=$10 where id=$1 returning id`,
+          [id, input.sku, input.name, input.category, input.unit, input.costCents, input.priceCents, input.minStock, input.subcategory, input.supplier]);
         if (!r.length) throw new UserError("Product not found");
       } catch (e) { if (isUnique(e)) throw new UserError(SKU_TAKEN); throw e; }
     },
@@ -485,6 +570,54 @@ function neonStore(url: string): Store {
         await q(`delete from expenses where id=$1`, [id]);
       }
     },
+    async listAccounts() {
+      await ready;
+      const rows = await q<{ id: number; customer_id: number; name: string; opened_at: string; closed_at: string | null; paid_method: string; paid_ref: string }>(
+        `select a.id, a.customer_id, c.name, ${iso("a.opened_at")} opened_at, ${iso("a.closed_at")} closed_at, a.paid_method, a.paid_ref
+         from accounts a join customers c on c.id = a.customer_id order by a.id`);
+      return rows.map((r) => ({ id: r.id, customerId: r.customer_id, customer: r.name, openedAt: r.opened_at, closedAt: r.closed_at, paidMethod: r.paid_method, paidRef: r.paid_ref }));
+    },
+    async closeAccount(id, method, ref) {
+      await ready;
+      const r = await q(`update accounts set closed_at = now(), paid_method = $2, paid_ref = $3 where id = $1 and closed_at is null returning id`, [id, method, ref]);
+      if (!r.length) throw new UserError("This invoice is already paid or was not found.");
+    },
+    async listFolders() {
+      await ready;
+      return (await q<{ id: number; name: string; parent_id: number | null; created_at: string }>(`select id, name, parent_id, ${iso("created_at")} created_at from doc_folders order by lower(name)`))
+        .map((r) => ({ id: r.id, name: r.name, parentId: r.parent_id, createdAt: r.created_at }));
+    },
+    async createFolder(name, parentId) {
+      await ready;
+      const r = await q<{ id: number; created_at: string }>(`insert into doc_folders(name, parent_id) values ($1, $2) returning id, ${iso("created_at")} created_at`, [name, parentId]);
+      return { id: r[0].id, name, parentId, createdAt: r[0].created_at };
+    },
+    async deleteFolder(id) {
+      await ready;
+      const r = await q(`delete from doc_folders where id = $1 and not exists(select 1 from doc_folders where parent_id = $1) and not exists(select 1 from documents where folder_id = $1) returning id`, [id]);
+      if (!r.length) throw new UserError(FOLDER_NOT_EMPTY);
+    },
+    async listDocs() {
+      await ready;
+      return (await q<DocRow>(`select ${DOC_COLS} from documents order by created_at desc`)).map(mapDoc);
+    },
+    async addDoc(input, base64) {
+      await ready;
+      const r = await q<DocRow>(`insert into documents(folder_id, name, mime, size, note, data) values ($1,$2,$3,$4,$5,$6) returning ${DOC_COLS}`,
+        [input.folderId, input.name, input.mime, input.size, input.note, base64]);
+      return mapDoc(r[0]);
+    },
+    async getDocData(id) {
+      await ready;
+      const r = await q<DocRow & { data: string }>(`select ${DOC_COLS}, data from documents where id = $1`, [id]);
+      return r[0] ? { doc: mapDoc(r[0]), base64: r[0].data } : null;
+    },
+    async moveDoc(id, folderId) {
+      await ready;
+      const r = await q(`update documents set folder_id = $2 where id = $1 returning id`, [id, folderId]);
+      if (!r.length) throw new UserError("Document not found");
+    },
+    async deleteDoc(id) { await ready; await q(`delete from documents where id = $1`, [id]); },
   };
   return self;
 }

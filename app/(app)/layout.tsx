@@ -10,7 +10,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <div className="shell">
       <nav className="side" aria-label="Main">
-        <Link href="/" className="logo"><i className="mark" aria-hidden="true" /><span>TileTrack<small>{businessName}</small></span></Link>
+        <Link href="/" className="logo"><img src="/brand/emir-logo-light.png" alt="Emir" /><small>{businessName}</small></Link>
         <Nav>
           <div className="foot">
             <div>Signed in as <b>{user}</b></div>

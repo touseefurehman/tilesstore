@@ -20,7 +20,8 @@ export function CustomerPicker({ customers, value, onChange }: { customers: Cust
   const matches = customers
     .filter((c) => value.id !== null || !q || clean(c.name).includes(q) || (digits && c.phone.replace(/\D/g, "").includes(digits)))
     .slice(0, MAX);
-  const isNew = value.id === null && q !== "" && q !== WALK_IN.toLowerCase();
+  // a number typed in is a phone search, not a new customer's name
+  const isNew = value.id === null && q !== "" && q !== WALK_IN.toLowerCase() && !(digits.length >= 3 && matches.length);
 
   function type(name: string) {
     // typing a saved customer's exact name selects them, so no duplicate is made
@@ -54,7 +55,7 @@ export function CustomerPicker({ customers, value, onChange }: { customers: Cust
         <input
           id="customer" role="combobox" aria-expanded={open} aria-controls="customer-list" aria-autocomplete="list"
           aria-activedescendant={open && matches[active] ? `customer-${matches[active].id}` : undefined}
-          autoComplete="off" maxLength={200} placeholder="Walk-in — search or type a new name"
+          autoComplete="off" maxLength={200} placeholder="Walk-in — search name or phone, or type a new name"
           value={value.name} onChange={(e) => type(e.target.value)} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key}
         />
         {value.name && <button type="button" className="btn ghost sm" aria-label="Clear customer" onClick={() => pick(NO_CUSTOMER)}>✕</button>}
