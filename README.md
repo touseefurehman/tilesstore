@@ -1,4 +1,4 @@
-# TileTrack
+# Emir — store manager
 
 Point of sale, inventory, customers, expenses and reports for a tile store. Next.js on Vercel, data in Neon Postgres.
 

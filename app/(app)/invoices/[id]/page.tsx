@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { money, dateShort, plural } from "@/lib/format";
-import { PAYMENT_METHODS } from "@/lib/types";
+import { PAYMENT_METHODS, accountNo } from "@/lib/types";
 import { PrintButton } from "./PrintButton";
 
 export const dynamic = "force-dynamic";
@@ -20,11 +20,12 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         <Link className="btn ghost sm" href="/pos">+ New sale</Link>
         <Link className="btn ghost sm" href="/invoices">All invoices</Link>
         {customer && <Link className="btn ghost sm" href={`/customers/${customer.id}`}>Customer history</Link>}
+        {sale.accountId && <Link className="btn ghost sm" href={`/accounts/${sale.accountId}`}>Account invoice {accountNo(sale.accountId)}</Link>}
         <PrintButton />
       </div>
       <div className="invoice">
         <div className="row between">
-          <div><div style={{ fontSize: 22, fontWeight: 700 }}>{biz.businessName}</div>{[biz.address, biz.phone, biz.email].filter(Boolean).map((t) => <div key={t} style={{ color: "var(--mute)", whiteSpace: "pre-line" }}>{t}</div>)}{biz.taxNumber && <div style={{ color: "var(--mute)" }}>GST/HST No. {biz.taxNumber}</div>}</div>
+          <div><div style={{ fontSize: 22, fontWeight: 700 }}>{biz.businessName}</div>{[biz.address, biz.phone, biz.email].filter(Boolean).map((t) => <div key={t} style={{ color: "var(--mute)", whiteSpace: "pre-line" }}>{t}</div>)}{biz.taxNumber && <div style={{ color: "var(--mute)" }}>GST No. {biz.taxNumber}</div>}</div>
           <div style={{ textAlign: "right" }}><div style={{ fontSize: 22, fontWeight: 700 }}>INVOICE</div><div>{sale.invoiceNo}</div><div style={{ color: "var(--mute)" }}>{dateShort(sale.createdAt)}</div></div>
         </div>
         <p style={{ margin: "22px 0 4px", color: "var(--mute)" }}>Billed to</p><b>{sale.customer}</b>
@@ -40,9 +41,10 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
           </>}
           <div className="row between"><span>Subtotal</span><span>{money(sale.subtotalCents)}</span></div>
           {sale.taxes.map((t) => <div key={t.name} className="row between"><span>{t.name} ({t.pct}%)</span><span>{money(t.cents)}</span></div>)}
-          <div className="row between" style={{ fontWeight: 700, fontSize: 18, marginTop: 6 }}><span>Total paid</span><span>{money(sale.totalCents)}</span></div>
+          <div className="row between" style={{ fontWeight: 700, fontSize: 18, marginTop: 6 }}><span>{sale.accountId ? "Total on account" : "Total paid"}</span><span>{money(sale.totalCents)}</span></div>
         </div>
-        <p style={{ marginTop: 28, color: "var(--mute)", fontSize: 13 }}>Paid by {PAYMENT_METHODS[sale.paymentMethod].toLowerCase()}{sale.paymentRef && ` · Ref ${sale.paymentRef}`}. {biz.invoiceNote}</p>
+        <p style={{ marginTop: 28, color: "var(--mute)", fontSize: 13 }}>{sale.accountId ? `Charged to open account ${accountNo(sale.accountId)}, payable within 30 days.` : <>Paid by {PAYMENT_METHODS[sale.paymentMethod].toLowerCase()}{sale.paymentRef && ` · Ref ${sale.paymentRef}`}.</>} {biz.invoiceNote}</p>
+        {sale.discountBy && <p className="noprint" style={{ color: "var(--mute)", fontSize: 13 }}>Price change approved by <b>{sale.discountBy}</b>.</p>}
       </div>
     </>
   );
