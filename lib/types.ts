@@ -122,3 +122,5 @@ export type Priced = Pick<Sale, "items" | "subtotalCents" | "taxes" | "taxCents"
  */
 export type CardStatus = "new" | "pending" | "unknown" | "approved" | "done" | "failed";
 export type CardPayment = { id: string; status: CardStatus; amountCents: number; createdAt: string; input: CheckoutInput; priced: Priced; note?: string; cloverId?: string; saleId?: number };
+
+export const EXPENSE_CATEGORIES = ["Rent", "Utilities", "Payroll", "Insurance", "Processing fees", "Marketing", "Supplies", "Other"];

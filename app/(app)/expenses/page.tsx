@@ -43,7 +43,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       </div>
       <div className="grid split-form" style={{ marginTop: 16 }}>
         <div className="grid">
-          <ExpenseForm key={`${product}-${qty}`} products={products.filter((x) => x.active)} defaultProduct={product ? +product : undefined} defaultQty={qty ? +qty : undefined} />
+          <ExpenseForm key={`${product}-${qty}`} products={products.filter((x) => x.active)} defaultProduct={product ? +product : undefined} defaultQty={qty ? +qty : undefined} canRead={!!process.env.ANTHROPIC_API_KEY} />
           {byCat.size > 0 && <div className="card"><h2>Operating by category</h2>{[...byCat.entries()].sort((a, b) => b[1] - a[1]).map(([c, v]) => <div key={c} style={{ marginBottom: 8 }}><div className="row between"><small>{c}</small><small>{money0(v)}</small></div><div className="bar"><i style={{ width: `${(v / maxCat) * 100}%` }} /></div></div>)}</div>}
         </div>
         <div className="card table-card">

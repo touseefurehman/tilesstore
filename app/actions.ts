@@ -9,7 +9,7 @@ import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
 import { validTimezone } from "@/lib/settings";
 import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
-import { readInvoice, type ReadInvoice } from "@/lib/reader";
+import { readInvoice, readReceipt, type ReadInvoice, type ReadReceipt } from "@/lib/reader";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -240,6 +240,15 @@ export async function scanSupplierInvoice(f: FormData): Promise<{ error?: string
   const r = await guarded(async () => {
     const file = fileOf(f);
     data = await readInvoice(Buffer.from(await file.arrayBuffer()).toString("base64"), file.type);
+  });
+  return r.error ? { error: r.error } : { data };
+}
+
+export async function scanReceipt(f: FormData): Promise<{ error?: string; data?: ReadReceipt }> {
+  let data: ReadReceipt | undefined;
+  const r = await guarded(async () => {
+    const file = fileOf(f);
+    data = await readReceipt(Buffer.from(await file.arrayBuffer()).toString("base64"), file.type);
   });
   return r.error ? { error: r.error } : { data };
 }

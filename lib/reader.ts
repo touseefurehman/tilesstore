@@ -1,5 +1,6 @@
 import "server-only";
 import { UserError } from "./store";
+import { EXPENSE_CATEGORIES } from "./types";
 
 export type ReadLine = { description: string; sku: string; qty: number; unit: string; unitCostCents: number };
 export type ReadInvoice = { supplier: string; invoiceNo: string; date: string; totalCents: number; lines: ReadLine[] };
@@ -36,10 +37,10 @@ const TOOL = {
   },
 };
 
-/** Reads a supplier invoice (PDF or photo) with Claude and returns its lines. */
-export async function readInvoice(base64: string, mime: string): Promise<ReadInvoice> {
+/** Sends one PDF or photo to Claude and returns the forced tool call's input. */
+async function readWithClaude(base64: string, mime: string, tool: { name: string }, prompt: string, maxTokens: number) {
   const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) throw new UserError("Reading invoices is not set up yet: add ANTHROPIC_API_KEY to the server settings.");
+  if (!key) throw new UserError("Reading documents is not set up yet: add ANTHROPIC_API_KEY to the server settings.");
   if (!TYPES.includes(mime)) throw new UserError("Upload a PDF or a photo (PNG or JPG).");
   const source = { type: "base64", media_type: mime, data: base64 };
   const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -47,32 +48,40 @@ export async function readInvoice(base64: string, mime: string): Promise<ReadInv
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
       model: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5",
-      max_tokens: 8000,
-      tools: [TOOL],
-      tool_choice: { type: "tool", name: TOOL.name },
+      max_tokens: maxTokens,
+      tools: [tool],
+      tool_choice: { type: "tool", name: tool.name },
       messages: [{
         role: "user",
         content: [
           { type: mime === "application/pdf" ? "document" : "image", source },
-          { type: "text", text: "This is an invoice from a supplier to a tile store. Record the supplier, invoice number, date, total and every product line with its quantity and unit price." },
+          { type: "text", text: prompt },
         ],
       }],
     }),
   }).catch(() => null);
   if (!res?.ok) {
-    console.error("invoice reader", res?.status, await res?.text().catch(() => ""));
-    throw new UserError("The invoice could not be read. Try again, or a clearer photo.");
+    console.error("document reader", res?.status, await res?.text().catch(() => ""));
+    throw new UserError("The document could not be read. Try again, or a clearer photo.");
   }
   const body = (await res.json()) as { content?: { type: string; input?: Record<string, unknown> }[] };
-  const out = body.content?.find((c) => c.type === "tool_use")?.input as
+  return body.content?.find((c) => c.type === "tool_use")?.input;
+}
+
+const cents = (n: unknown) => Math.max(0, Math.round((Number(n) || 0) * 100));
+const isoDate = (d: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? String(d) : "");
+
+/** Reads a supplier invoice (PDF or photo) with Claude and returns its lines. */
+export async function readInvoice(base64: string, mime: string): Promise<ReadInvoice> {
+  const out = (await readWithClaude(base64, mime, TOOL,
+    "This is an invoice from a supplier to a tile store. Record the supplier, invoice number, date, total and every product line with its quantity and unit price.", 8000)) as
     | { supplier?: string; invoice_no?: string; date?: string; total?: number; lines?: { description?: string; sku?: string; qty?: number; unit?: string; unit_price?: number }[] }
     | undefined;
   if (!out) throw new UserError("No invoice lines were found in that file.");
-  const cents = (n: unknown) => Math.max(0, Math.round((Number(n) || 0) * 100));
   return {
     supplier: String(out.supplier ?? "").slice(0, 120),
     invoiceNo: String(out.invoice_no ?? "").slice(0, 60),
-    date: /^\d{4}-\d{2}-\d{2}$/.test(String(out.date)) ? String(out.date) : "",
+    date: isoDate(out.date),
     totalCents: cents(out.total),
     lines: (out.lines ?? []).slice(0, 200).map((l) => ({
       description: String(l.description ?? "").slice(0, 200),
@@ -81,5 +90,42 @@ export async function readInvoice(base64: string, mime: string): Promise<ReadInv
       unit: String(l.unit ?? "").slice(0, 30),
       unitCostCents: cents(l.unit_price),
     })),
+  };
+}
+
+export type ReadReceipt = { vendor: string; date: string; totalCents: number; kind: "operating" | "inventory"; category: string; description: string };
+
+const RECEIPT_TOOL = {
+  name: "record_receipt",
+  description: "Record what the receipt or bill says.",
+  input_schema: {
+    type: "object",
+    properties: {
+      vendor: { type: "string", description: "Business that issued the receipt or bill" },
+      date: { type: "string", description: "Receipt / bill date as YYYY-MM-DD, or empty" },
+      total: { type: "number", description: "Grand total paid or due in dollars, including tax" },
+      kind: { type: "string", enum: ["operating", "inventory"], description: "inventory if it is stock bought to resell (tiles, grout, setting materials); otherwise operating" },
+      category: { type: "string", enum: EXPENSE_CATEGORIES, description: "Best category for an operating expense" },
+      description: { type: "string", description: "Short summary of what was bought, under 80 characters" },
+    },
+    required: ["vendor", "total", "kind", "category", "description"],
+  },
+};
+
+/** Reads an expense receipt or bill (PDF or photo) with Claude. */
+export async function readReceipt(base64: string, mime: string): Promise<ReadReceipt> {
+  const out = (await readWithClaude(base64, mime, RECEIPT_TOOL,
+    "This is a receipt or bill paid by a tile store. Record the vendor, date, grand total, whether it is inventory or an operating expense, its category and a short description.", 1000)) as
+    | { vendor?: string; date?: string; total?: number; kind?: string; category?: string; description?: string }
+    | undefined;
+  if (!out) throw new UserError("Nothing could be read from that file.");
+  const kind = out.kind === "inventory" ? "inventory" : "operating";
+  return {
+    vendor: String(out.vendor ?? "").slice(0, 120),
+    date: isoDate(out.date),
+    totalCents: cents(out.total),
+    kind,
+    category: kind === "inventory" ? "Inventory purchase" : EXPENSE_CATEGORIES.includes(String(out.category)) ? String(out.category) : "Other",
+    description: String(out.description ?? "").slice(0, 200),
   };
 }
