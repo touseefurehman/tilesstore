@@ -72,7 +72,9 @@ export type Sale = {
 };
 
 /** A cashier account. The admin account comes from the server settings, not from here. */
-export type Staff = { id: number; username: string; name: string; active: boolean; version: number; createdAt: string };
+/** A sign-in account kept in the database: an admin (sees everything) or a cashier (sales only). The owner account lives in the server settings instead. */
+export type StaffRole = "admin" | "cashier";
+export type Staff = { id: number; username: string; name: string; role: StaffRole; active: boolean; version: number; createdAt: string; lastLoginAt: string | null };
 export type StaffLogin = Staff & { passwordHash: string };
 
 /** One line of the activity log: who did what, and when. */

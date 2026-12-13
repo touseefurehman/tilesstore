@@ -8,11 +8,11 @@ import { record, recordSale } from "@/lib/activity";
 import { money } from "@/lib/format";
 import { CloverError, disconnect, pingMachine } from "@/lib/clover";
 import { requireAdmin, requireUser, type User } from "@/lib/auth";
-import { hashPassword } from "@/lib/password";
+import { hashPassword, verifyPassword } from "@/lib/password";
 import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
 import { SUPPLIER_CURRENCIES, validTimezone, type Settings } from "@/lib/settings";
-import { WALK_IN, accountNo, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
+import { WALK_IN, accountNo, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput, type StaffRole } from "@/lib/types";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -406,57 +406,109 @@ export async function bestSellersBetween(from: number, to: number): Promise<Best
 }
 
 /* ------------------------------- staff ------------------------------- */
-const MIN_PASSWORD = 8;
-const newPassword = (f: FormData) => {
+/*
+ * Rules, all checked here on the server:
+ * - only admins manage accounts; the owner (server settings) can't be changed or removed from the app, so the store
+ *   can never be locked out;
+ * - nobody can turn off, demote or delete their own account;
+ * - creating or removing an admin, giving admin rights, or changing an admin's password needs the acting person's
+ *   own password (so a computer left signed in can't be used to make a new admin);
+ * - admin passwords are longer and must mix letters and numbers.
+ */
+const passwordFor = (f: FormData, role: StaffRole, username: string) => {
   const pw = String(f.get("password") ?? "");
-  if (pw.length < MIN_PASSWORD) throw new Invalid(`The password needs at least ${MIN_PASSWORD} characters.`);
+  const min = role === "admin" ? 10 : 8;
+  if (pw.length < min) throw new Invalid(`The password needs at least ${min} characters${role === "admin" ? " for an admin" : ""}.`);
   if (pw.length > 200) throw new Invalid("The password is too long.");
+  if (role === "admin" && !(/[a-z]/i.test(pw) && /\d/.test(pw))) throw new Invalid("An admin password needs both letters and numbers.");
+  if (pw.toLowerCase().includes(username.toLowerCase())) throw new Invalid("The password can't contain the user ID.");
+  if (/^(.)\1+$/.test(pw) || ["password", "12345678", "qwertyui", "11111111"].some((w) => pw.toLowerCase().includes(w))) throw new Invalid("That password is too easy to guess.");
   return pw;
 };
+const roleOf = (f: FormData): StaffRole => {
+  const r = f.get("role");
+  if (r !== "admin" && r !== "cashier") throw new Invalid("Choose Admin or Cashier.");
+  return r;
+};
+/** The acting admin types their own password for sensitive changes. */
+async function confirmMe(me: User, f: FormData) {
+  const pw = String(f.get("myPassword") ?? "");
+  if (!pw) throw new Invalid("Type your own password to confirm this change.");
+  const hash = me.owner ? process.env.ADMIN_PASSWORD_HASH : (await getStore().staffLogin(me.username))?.passwordHash;
+  if (!(await verifyPassword(pw, hash))) {
+    await record("security", "Wrong password on a staff change", `by ${me.username}`, "/staff");
+    throw new Invalid("Your password is not correct.");
+  }
+}
+async function memberFor(me: User, f: FormData) {
+  const sid = id(f.get("id"));
+  const m = (await getStore().listStaff()).find((x) => x.id === sid);
+  if (!m) throw new Invalid("This account no longer exists.");
+  return { m, self: me.staffId === m.id };
+}
 
 export async function createStaff(_: FormState, f: FormData): Promise<FormState> {
-  return guarded(async () => {
+  return guarded(async (me) => {
     const username = str(f, "username", "User ID", 30).toLowerCase();
     if (!/^[a-z0-9._-]{3,30}$/.test(username)) throw new Invalid("The user ID can use letters, numbers, dots, dashes and underscores (3 to 30).");
-    if (username === process.env.ADMIN_USERNAME?.toLowerCase()) throw new Invalid("That user ID is the admin's.");
-    const name = str(f, "name", "Name", 60);
-    await getStore().createStaff({ username, name, passwordHash: await hashPassword(newPassword(f)) });
+    if (username === process.env.ADMIN_USERNAME?.toLowerCase()) throw new Invalid("That user ID is the owner's.");
+    const role = roleOf(f), name = str(f, "name", "Name", 60);
+    const password = passwordFor(f, role, username);
+    if (role === "admin") await confirmMe(me, f);
+    await getStore().createStaff({ username, name, role, passwordHash: await hashPassword(password) });
     refresh();
-    await record("staff", "Cashier account created", `${name} (${username})`, "/staff");
-    return { ok: `Account created. ${username} can sign in now.` };
+    await record("staff", `${role === "admin" ? "Admin" : "Cashier"} account created`, `${name} (${username})`, "/staff");
+    return { ok: `${role === "admin" ? "Admin" : "Cashier"} account created. ${name} can sign in as “${username}” now.` };
   });
 }
 
 export async function updateStaff(_: FormState, f: FormData): Promise<FormState> {
-  return guarded(async () => {
-    const active = f.get("active") === "1";
-    const name = str(f, "name", "Name", 60);
-    await getStore().updateStaff(id(f.get("id")), { name, active });
+  return guarded(async (me) => {
+    const { m, self } = await memberFor(me, f);
+    const name = str(f, "name", "Name", 60), role = roleOf(f), active = f.get("active") === "1";
+    if (self && (role !== m.role || !active)) throw new Invalid("You can't turn off or change the role of your own account. Ask another admin.");
+    if (role !== m.role && (role === "admin" || m.role === "admin")) await confirmMe(me, f);
+    await getStore().updateStaff(m.id, { name, active, role });
     refresh();
-    await record("staff", "Cashier account updated", `${name} · ${active ? "on" : "turned off"}`, "/staff");
-    return { ok: active ? "Saved." : "Saved. The account is turned off and signed out everywhere." };
+    const changes = [name !== m.name && `name ${m.name} → ${name}`, role !== m.role && `role ${m.role} → ${role}`, active !== m.active && (active ? "turned on" : "turned off")].filter(Boolean);
+    if (!changes.length) return { ok: "No changes." };
+    await record("staff", "Account updated", `${name} (${m.username}) · ${changes.join(", ")}`, "/staff");
+    return { ok: role !== m.role || active !== m.active ? "Saved. They are signed out and must sign in again." : "Saved." };
   });
 }
 
 export async function resetStaffPassword(_: FormState, f: FormData): Promise<FormState> {
-  return guarded(async () => {
-    const sid = id(f.get("id"));
-    await getStore().setStaffPassword(sid, await hashPassword(newPassword(f)));
+  return guarded(async (me) => {
+    const { m, self } = await memberFor(me, f);
+    const password = passwordFor(f, m.role, m.username);
+    if (m.role === "admin" || self) await confirmMe(me, f);
+    await getStore().setStaffPassword(m.id, await hashPassword(password));
     refresh();
-    const m = (await getStore().listStaff()).find((x) => x.id === sid);
-    await record("staff", "Cashier password reset", m ? `${m.name} (${m.username})` : `#${sid}`, "/staff");
-    return { ok: "Password changed. They are signed out and must use the new one." };
+    await record("staff", "Password changed", `${m.name} (${m.username})`, "/staff");
+    return { ok: self ? "Password changed. Sign in again with the new one." : "Password changed. They are signed out and must use the new one." };
+  });
+}
+
+export async function signOutStaff(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async (me) => {
+    const { m, self } = await memberFor(me, f);
+    await getStore().signOutStaff(m.id);
+    refresh();
+    await record("staff", "Signed out everywhere", `${m.name} (${m.username})`, "/staff");
+    return { ok: self ? "You are signed out on every device." : `${m.name} is signed out on every device.` };
   });
 }
 
 export async function deleteStaff(_: FormState, f: FormData): Promise<FormState> {
-  return guarded(async () => {
-    const sid = id(f.get("id"));
-    const m = (await getStore().listStaff()).find((x) => x.id === sid);
-    await getStore().deleteStaff(sid);
+  return guarded(async (me) => {
+    const { m, self } = await memberFor(me, f);
+    if (self) throw new Invalid("You can't delete your own account. Ask another admin.");
+    if (String(f.get("confirm") ?? "").trim().toLowerCase() !== m.username) throw new Invalid(`Type ${m.username} to confirm.`);
+    if (m.role === "admin") await confirmMe(me, f);
+    await getStore().deleteStaff(m.id);
     refresh();
-    await record("staff", "Cashier account deleted", m ? `${m.name} (${m.username})` : `#${sid}`, "/staff");
-    return { ok: "Account deleted. Their past sales keep their name." };
+    await record("staff", `${m.role === "admin" ? "Admin" : "Cashier"} account deleted`, `${m.name} (${m.username})`, "/staff");
+    return { ok: `${m.name}'s account is deleted. Their past sales keep their name.` };
   });
 }
 

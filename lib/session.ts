@@ -9,8 +9,9 @@ export const SESSION_MAX_AGE = 12 * 60 * 60; // seconds
 
 export type Role = "admin" | "cashier";
 /** r: role (missing on sessions made before roles existed = admin). v: the cashier's password version, so a reset or disable ends old sessions. */
-type Payload = { u: string; r?: Role; v?: number; iat: number; exp: number };
-export type Session = { username: string; role: Role; version: number };
+// k: "s" = an account from the staff table (admin or cashier); missing = the owner account from the server settings
+type Payload = { u: string; r?: Role; v?: number; k?: "s"; iat: number; exp: number };
+export type Session = { username: string; role: Role; version: number; staff: boolean };
 
 const enc = new TextEncoder();
 
@@ -40,11 +41,12 @@ function getKey(): Promise<CryptoKey> | null {
   return keyPromise;
 }
 
-export async function createSessionToken(username: string, role: Role = "admin", version = 0, maxAge = SESSION_MAX_AGE): Promise<string> {
+/** `staff`: the account is in the staff table (checked against the database on every request); otherwise it is the owner. */
+export async function createSessionToken(username: string, role: Role = "admin", version = 0, maxAge = SESSION_MAX_AGE, staff = role === "cashier"): Promise<string> {
   const key = getKey();
   if (!key) throw new Error("AUTH_SECRET is missing or shorter than 32 characters");
   const now = Math.floor(Date.now() / 1000);
-  const body = b64url(enc.encode(JSON.stringify({ u: username, r: role, v: version, iat: now, exp: now + maxAge } satisfies Payload)));
+  const body = b64url(enc.encode(JSON.stringify({ u: username, r: role, v: version, ...(staff ? { k: "s" as const } : {}), iat: now, exp: now + maxAge } satisfies Payload)));
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await key, enc.encode(body)));
   return `${body}.${b64url(sig)}`;
 }
@@ -68,8 +70,9 @@ export async function verifySessionToken(token: string | undefined): Promise<Ses
     if (typeof p.u !== "string" || typeof p.exp !== "number") return null;
     if (p.exp <= Math.floor(Date.now() / 1000)) return null;
     const role: Role = p.r === "cashier" ? "cashier" : "admin";
-    if (role === "admin" && p.u !== process.env.ADMIN_USERNAME) return null; // username changed → old sessions die
-    return { username: p.u, role, version: typeof p.v === "number" ? p.v : 0 };
+    const staff = p.k === "s" || role === "cashier"; // older cashier tokens have no k
+    if (!staff && p.u !== process.env.ADMIN_USERNAME) return null; // owner username changed → old sessions die
+    return { username: p.u, role, version: typeof p.v === "number" ? p.v : 0, staff };
   } catch {
     return null;
   }

@@ -152,11 +152,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
           </Section>
 
           <Section id="security" title="Staff & security" text="Who can sign in, and for how long."
-            side={<Link className="btn ghost sm" href="/staff">Manage staff accounts</Link>}>
+            side={<Link className="btn ghost sm" href="/staff">Manage staff & admins</Link>}>
             <div className="set-stats">
-              <div><b>{staff.filter((m) => m.active).length}</b><small>active cashier{staff.filter((m) => m.active).length === 1 ? "" : "s"}</small></div>
+              <div><b>{staff.filter((m) => m.active && m.role === "admin").length + 1}</b><small>admins (incl. owner)</small></div>
+              <div><b>{staff.filter((m) => m.active && m.role === "cashier").length}</b><small>active cashier{staff.filter((m) => m.active && m.role === "cashier").length === 1 ? "" : "s"}</small></div>
               <div><b>{staff.filter((m) => !m.active).length}</b><small>turned off</small></div>
-              <div><b>1</b><small>admin</small></div>
             </div>
             <p className="hint" style={{ margin: "0 0 12px" }}>Cashiers can only open New sale, their own sales and invoices, and their home page. Everything else is blocked on the server, even if they type the address.</p>
             <ActionForm action={saveSettings} submit="Save security settings">

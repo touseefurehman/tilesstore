@@ -23,7 +23,7 @@ const GROUPS: [string, [string, string, string][]][] = [
   ]],
   ["Files", [["/documents", "Documents", "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"]]],
   ["Store", [
-    ["/staff", "Staff accounts", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"],
+    ["/staff", "Staff & access", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"],
     ["/settings", "Settings", "M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4M16 4v4M8 10v4M14 16v4"],
   ]],
 ];

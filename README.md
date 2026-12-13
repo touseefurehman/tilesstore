@@ -37,14 +37,18 @@ If any of them is missing, nobody can sign in (the app fails closed).
 - With `DATABASE_URL` set, counters live in Neon (`login_attempts` table) and are shared by all Vercel instances. Without it they are in memory, which is fine locally but **not** on Vercel. Use Neon in production.
 - Sessions are HMAC-signed, `HttpOnly`, `Secure`, `SameSite=Lax` cookies that expire after 12 hours.
 
-## Staff (cashier) accounts
+## Staff & access (admins and cashiers)
 
-The login above is the **admin**, who sees everything. Cashiers get their own accounts under **Staff accounts** (admin only): name, user ID and password.
+The login above is the **owner**: the master admin account, set in the server settings. It can't be turned off or
+deleted from the app, so the store can never be locked out. Everyone else gets their own account under
+**Staff & access**, as an **Admin** (sees everything) or a **Cashier** (sales only).
 
 - A cashier sees only: their own home page (today's sales), **New sale**, **My sales** (only sales they rang up) and those invoices.
 - Every other page, download and action is admin only. This is checked on the server (`proxy.ts`, `lib/access.ts`, and again in each page, action and route), so typing an admin address just sends a cashier home.
-- Turning an account off or changing its password signs that cashier out everywhere at once.
-- Each sale records who made it; the invoice shows "Served by".
+- Every request from a staff account is checked against the database: turning it off, changing its role or password, or **Sign out everywhere** ends its sessions at once.
+- Nobody can turn off, demote or delete their own account. Creating or deleting an admin, giving or removing admin rights, and changing an admin's password all need the acting person's own password.
+- Admin passwords need 10+ characters with letters and numbers; cashier passwords 8+. Passwords can't contain the user ID. Deleting an account needs its user ID typed to confirm.
+- Each sale records who made it; the invoice shows "Served by". Every sign-in and staff change is in the activity log.
 
 ## Settings and activity log
 

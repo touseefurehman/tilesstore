@@ -17,7 +17,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const list = filterActivity(all, p);
   const { rows, page, pages } = paginate(list, p);
 
-  const names = new Map<string, string>([[process.env.ADMIN_USERNAME ?? "", "Admin"], ...staff.map((m): [string, string] => [m.username, m.name])]);
+  const names = new Map<string, string>([[process.env.ADMIN_USERNAME ?? "", "Owner"], ...staff.map((m): [string, string] => [m.username, m.name])]);
   const people = [...new Set(all.map((a) => a.actor).filter(Boolean))].sort();
   const day = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
   const time = (iso: string) => new Date(iso).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" });

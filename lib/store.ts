@@ -2,7 +2,7 @@ import "server-only";
 import { neon } from "@neondatabase/serverless";
 import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
-import type { Activity, ActivityInput, Staff, StaffLogin, Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
+import type { Activity, ActivityInput, Staff, StaffLogin, StaffRole, Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
 import { WALK_IN } from "./types";
 import { taxLines, type Tax } from "./tax";
 import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
@@ -58,12 +58,16 @@ export interface Store {
   logActivity(input: ActivityInput): Promise<void>;
   /** Newest first, at most `limit` lines. */
   listActivity(limit?: number): Promise<Activity[]>;
-  // staff (cashier accounts)
+  // staff (admin and cashier accounts)
   listStaff(): Promise<Staff[]>;
   /** Looks a cashier up by username, ignoring case, with the password hash, for signing in. */
   staffLogin(username: string): Promise<StaffLogin | null>;
-  createStaff(input: { username: string; name: string; passwordHash: string }): Promise<Staff>;
-  updateStaff(id: number, input: { name: string; active: boolean }): Promise<void>;
+  createStaff(input: { username: string; name: string; passwordHash: string; role: StaffRole }): Promise<Staff>;
+  /** Turning an account off or changing its role signs it out everywhere. */
+  updateStaff(id: number, input: { name: string; active: boolean; role: StaffRole }): Promise<void>;
+  /** Ends every session of this account. */
+  signOutStaff(id: number): Promise<void>;
+  noteStaffLogin(id: number): Promise<void>;
   /** Also ends the cashier's open sessions. */
   setStaffPassword(id: number, passwordHash: string): Promise<void>;
   deleteStaff(id: number): Promise<void>;
@@ -293,11 +297,13 @@ function memoryStore(): Store {
     async staffLogin(username) { const m = staff.find((x) => x.username.toLowerCase() === username.toLowerCase()); return m ? { ...m } : null; },
     async createStaff(input) {
       if (staff.some((x) => x.username.toLowerCase() === input.username.toLowerCase())) throw new UserError(USERNAME_TAKEN);
-      const m: StaffLogin = { ...input, id: nextId(staff), active: true, version: 1, createdAt: new Date().toISOString() };
+      const m: StaffLogin = { ...input, id: nextId(staff), active: true, version: 1, createdAt: new Date().toISOString(), lastLoginAt: null };
       staff.push(m);
       return publicStaff(m);
     },
-    async updateStaff(id, input) { const m = member(id); if (m.active !== input.active) m.version++; Object.assign(m, input); },
+    async updateStaff(id, input) { const m = member(id); if (m.active !== input.active || m.role !== input.role) m.version++; Object.assign(m, input); },
+    async signOutStaff(id) { member(id).version++; },
+    async noteStaffLogin(id) { member(id).lastLoginAt = new Date().toISOString(); },
     async setStaffPassword(id, passwordHash) { const m = member(id); m.passwordHash = passwordHash; m.version++; },
     async deleteStaff(id) { member(id); staff.splice(staff.findIndex((x) => x.id === id), 1); },
     async renameCategory(from, to) {
@@ -419,6 +425,8 @@ function neonStore(url: string): Store {
       id serial primary key, username text not null, name text not null, password_hash text not null,
       active boolean not null default true, version int not null default 1, created_at timestamptz not null default now())`);
     await q(`create unique index if not exists staff_username on staff(lower(username))`);
+    await q(`alter table staff add column if not exists role text not null default 'cashier'`);
+    await q(`alter table staff add column if not exists last_login_at timestamptz`);
     await q(`create table if not exists activity_log (
       id bigserial primary key, at timestamptz not null default now(), actor text not null default '', role text not null default '',
       kind text not null, action text not null, detail text not null default '', link text not null default '', ip text not null default '')`);
@@ -444,9 +452,9 @@ function neonStore(url: string): Store {
   const DOC_COLS = `id, folder_id, name, mime, size, note, ${iso("created_at")} created_at`;
   const mapDoc = (r: DocRow): DocFile => ({ id: r.id, folderId: r.folder_id, name: r.name, mime: r.mime, size: r.size, note: r.note, createdAt: r.created_at });
 
-  type StaffRow = { id: number; username: string; name: string; active: boolean; version: number; created_at: string };
-  const STAFF_COLS = `id, username, name, active, version, ${iso("created_at")} created_at`;
-  const mapStaff = (r: StaffRow): Staff => ({ id: r.id, username: r.username, name: r.name, active: r.active, version: r.version, createdAt: r.created_at });
+  type StaffRow = { id: number; username: string; name: string; role: string; active: boolean; version: number; created_at: string; last_login_at: string | null };
+  const STAFF_COLS = `id, username, name, role, active, version, ${iso("created_at")} created_at, ${iso("last_login_at")} last_login_at`;
+  const mapStaff = (r: StaffRow): Staff => ({ id: r.id, username: r.username, name: r.name, role: r.role === "admin" ? "admin" : "cashier", active: r.active, version: r.version, createdAt: r.created_at, lastLoginAt: r.last_login_at });
 
   type CardRow = { id: string; status: CardStatus; data: Omit<CardPayment, "id" | "status" | "createdAt">; created_at: string | Date };
   const mapCard = (r: CardRow): CardPayment => ({ ...r.data, id: r.id, status: r.status, createdAt: new Date(r.created_at).toISOString() });
@@ -667,14 +675,23 @@ function neonStore(url: string): Store {
     async createStaff(input) {
       await ready;
       try {
-        return mapStaff((await q<StaffRow>(`insert into staff(username, name, password_hash) values ($1, $2, $3) returning ${STAFF_COLS}`, [input.username, input.name, input.passwordHash]))[0]);
+        return mapStaff((await q<StaffRow>(`insert into staff(username, name, password_hash, role) values ($1, $2, $3, $4) returning ${STAFF_COLS}`, [input.username, input.name, input.passwordHash, input.role]))[0]);
       } catch (e) { if (isUnique(e)) throw new UserError(USERNAME_TAKEN); throw e; }
     },
     async updateStaff(id, input) {
       await ready;
       // turning an account off (or on) also ends its open sessions
-      const r = await q(`update staff set name = $2, version = version + (case when active <> $3 then 1 else 0 end), active = $3 where id = $1 returning id`, [id, input.name, input.active]);
+      const r = await q(`update staff set name = $2, version = version + (case when active <> $3 or role <> $4 then 1 else 0 end), active = $3, role = $4 where id = $1 returning id`, [id, input.name, input.active, input.role]);
       if (!r.length) throw new UserError("Staff member not found");
+    },
+    async signOutStaff(id) {
+      await ready;
+      const r = await q(`update staff set version = version + 1 where id = $1 returning id`, [id]);
+      if (!r.length) throw new UserError("Staff member not found");
+    },
+    async noteStaffLogin(id) {
+      await ready;
+      await q(`update staff set last_login_at = now() where id = $1`, [id]);
     },
     async setStaffPassword(id, passwordHash) {
       await ready;

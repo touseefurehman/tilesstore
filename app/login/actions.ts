@@ -46,8 +46,10 @@ export async function login(_: LoginState, form: FormData): Promise<LoginState> 
 
   await clearAttempts(ip, username);
   const maxAge = Math.min(72, Math.max(1, (await getStore().getSettings()).sessionHours || 12)) * 3600; // Settings → Security
-  const token = isAdmin ? await createSessionToken(username, "admin", 0, maxAge) : await createSessionToken(staff!.username, "cashier", staff!.version, maxAge);
-  await record("security", "Signed in", isAdmin ? "admin" : `cashier ${staff!.name}`, "", { username: isAdmin ? username : staff!.username, role: isAdmin ? "admin" : "cashier" });
+  const role = isAdmin ? "admin" : staff!.role;
+  const token = isAdmin ? await createSessionToken(username, "admin", 0, maxAge, false) : await createSessionToken(staff!.username, role, staff!.version, maxAge, true);
+  if (staff) await getStore().noteStaffLogin(staff.id);
+  await record("security", "Signed in", isAdmin ? "owner" : `${role} ${staff!.name}`, "", { username: isAdmin ? username : staff!.username, role });
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -56,7 +58,7 @@ export async function login(_: LoginState, form: FormData): Promise<LoginState> 
     maxAge,
   });
   const next = safeNext(form.get("next"));
-  redirect(canOpen(isAdmin ? "admin" : "cashier", next.split("?")[0]) ? next : "/");
+  redirect(canOpen(role, next.split("?")[0]) ? next : "/");
 }
 
 export async function logout() {
