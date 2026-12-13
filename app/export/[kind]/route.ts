@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { requireUser } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 import { forecast } from "@/lib/analytics";
 import { discountOf, filterCustomers, filterExpenses, filterForecast, filterSales, flat, profitOf } from "@/lib/filters";
 import { getStore } from "@/lib/store";
@@ -18,7 +18,7 @@ const isNumber = (v: Cell) => typeof v === "number" || /^-?\d+(\.\d+)?$/.test(v)
 
 /** Downloads a list as CSV, using the same filters as its page. */
 export async function GET(req: NextRequest, { params }: { params: Promise<{ kind: string }> }) {
-  await requireUser();
+  await requireAdmin();
   const { kind } = await params;
   const p = flat(Object.fromEntries(req.nextUrl.searchParams));
   const store = getStore();

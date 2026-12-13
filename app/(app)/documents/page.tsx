@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { createFolder, deleteDoc, deleteFolder, moveDoc, uploadDocs } from "@/app/actions";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 const size = (b: number) => (b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`);
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ folder?: string; q?: string }> }) {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const sp = await searchParams;
   const store = getStore();
   const [folders, docs] = await Promise.all([store.listFolders(), store.listDocs()]);

@@ -106,7 +106,7 @@ export function buildSeed(now = new Date()) {
       sales.push({
         id: saleId, invoiceNo: `INV-${String(saleId).padStart(5, "0")}`, createdAt: created.toISOString(),
         customerId: null, customer: CUSTOMERS[Math.floor(rnd() * CUSTOMERS.length)], subtotalCents: subtotal, taxCents: tax, taxes: [{ name: "Sales tax", pct: 8, cents: tax }],
-        totalCents: subtotal + tax, paymentMethod: "card", paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items, accountId: null, discountBy: "",
+        totalCents: subtotal + tax, paymentMethod: "card", paymentRef: `CLV-${Math.floor(rnd() * 9e6 + 1e6)}`, items, accountId: null, discountBy: "", cashier: "",
       });
       saleId++;
     }

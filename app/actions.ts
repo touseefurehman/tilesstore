@@ -4,7 +4,8 @@ import { redirect } from "next/navigation";
 import { bestSellers, type BestSeller } from "@/lib/analytics";
 import { parseCheckout } from "@/lib/checkout";
 import { CloverError, disconnect, pingMachine } from "@/lib/clover";
-import { requireUser } from "@/lib/auth";
+import { requireAdmin, requireUser, type User } from "@/lib/auth";
+import { hashPassword } from "@/lib/password";
 import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
 import { validTimezone } from "@/lib/settings";
@@ -43,11 +44,14 @@ const id = (v: unknown) => {
   return n;
 };
 
-/** Runs a mutation with auth + friendly errors. Real (non-user) errors are logged, not shown. */
-async function guarded(fn: () => Promise<FormState | void>): Promise<FormState> {
-  await requireUser();
+/**
+ * Runs a mutation with auth + friendly errors. Real (non-user) errors are logged, not shown.
+ * Admin only unless `anyone` is set: a cashier calling an admin action is sent to their home page.
+ */
+async function guarded(fn: (user: User) => Promise<FormState | void>, anyone = false): Promise<FormState> {
+  const user = anyone ? await requireUser() : await requireAdmin();
   try {
-    return (await fn()) ?? {};
+    return (await fn(user)) ?? {};
   } catch (e) {
     if (e instanceof Invalid || e instanceof UserError || e instanceof CloverError) return { error: e.message };
     if ((e as { digest?: string })?.digest?.startsWith("NEXT_REDIRECT")) throw e;
@@ -61,16 +65,16 @@ const refresh = () => revalidatePath("/", "layout");
 /* ------------------------------ sales / expenses ------------------------------ */
 export async function checkout(input: CheckoutInput): Promise<{ id?: number; error?: string }> {
   let saleId = 0;
-  const r = await guarded(async () => {
-    const sale = await getStore().createSale(parseCheckout(input));
+  const r = await guarded(async (user) => {
+    const sale = await getStore().createSale({ ...parseCheckout(input), cashier: user.username });
     saleId = sale.id;
     refresh();
-  });
+  }, true);
   return r.error ? { error: r.error } : { id: saleId };
 }
 
 export async function saveExpense(input: ExpenseInput) {
-  await requireUser();
+  await requireAdmin();
   if (!Number.isInteger(input.amountCents) || input.amountCents < 0) throw new Error("Bad amount");
   if (input.kind !== "inventory" && input.kind !== "operating") throw new Error("Bad kind");
   if (input.qty !== null && (!Number.isInteger(input.qty) || input.qty < 1)) throw new Error("Bad quantity");
@@ -357,11 +361,56 @@ export async function deleteDoc(_: FormState, f: FormData): Promise<FormState> {
 
 /* ------------------------------- dashboard ------------------------------- */
 export async function bestSellersBetween(from: number, to: number): Promise<BestSeller[]> {
-  await requireUser();
+  await requireAdmin();
   if (!Number.isFinite(from) || !Number.isFinite(to)) return [];
   const store = getStore();
   const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);
   return bestSellers(sales, products, from, to);
+}
+
+/* ------------------------------- staff ------------------------------- */
+const MIN_PASSWORD = 8;
+const newPassword = (f: FormData) => {
+  const pw = String(f.get("password") ?? "");
+  if (pw.length < MIN_PASSWORD) throw new Invalid(`The password needs at least ${MIN_PASSWORD} characters.`);
+  if (pw.length > 200) throw new Invalid("The password is too long.");
+  return pw;
+};
+
+export async function createStaff(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    const username = str(f, "username", "User ID", 30).toLowerCase();
+    if (!/^[a-z0-9._-]{3,30}$/.test(username)) throw new Invalid("The user ID can use letters, numbers, dots, dashes and underscores (3 to 30).");
+    if (username === process.env.ADMIN_USERNAME?.toLowerCase()) throw new Invalid("That user ID is the admin's.");
+    await getStore().createStaff({ username, name: str(f, "name", "Name", 60), passwordHash: await hashPassword(newPassword(f)) });
+    refresh();
+    return { ok: `Account created. ${username} can sign in now.` };
+  });
+}
+
+export async function updateStaff(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    const active = f.get("active") === "1";
+    await getStore().updateStaff(id(f.get("id")), { name: str(f, "name", "Name", 60), active });
+    refresh();
+    return { ok: active ? "Saved." : "Saved. The account is turned off and signed out everywhere." };
+  });
+}
+
+export async function resetStaffPassword(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().setStaffPassword(id(f.get("id")), await hashPassword(newPassword(f)));
+    refresh();
+    return { ok: "Password changed. They are signed out and must use the new one." };
+  });
+}
+
+export async function deleteStaff(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().deleteStaff(id(f.get("id")));
+    refresh();
+    return { ok: "Account deleted. Their past sales keep their name." };
+  });
 }
 
 /* ------------------------------- settings ------------------------------- */

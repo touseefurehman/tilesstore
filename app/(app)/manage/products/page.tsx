@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { Filters } from "@/components/Filters";
@@ -8,6 +9,7 @@ import { money, num, plural } from "@/lib/format";
 export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const { deleted, ...sp } = flat(await searchParams);
   const all = await getStore().listProducts();
   const show = sp.show === "archived" ? "archived" : sp.show === "all" ? "all" : "active";

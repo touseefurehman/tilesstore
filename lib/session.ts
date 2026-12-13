@@ -7,7 +7,10 @@
 export const SESSION_COOKIE = "tt_session";
 export const SESSION_MAX_AGE = 12 * 60 * 60; // seconds
 
-type Payload = { u: string; iat: number; exp: number };
+export type Role = "admin" | "cashier";
+/** r: role (missing on sessions made before roles existed = admin). v: the cashier's password version, so a reset or disable ends old sessions. */
+type Payload = { u: string; r?: Role; v?: number; iat: number; exp: number };
+export type Session = { username: string; role: Role; version: number };
 
 const enc = new TextEncoder();
 
@@ -37,17 +40,20 @@ function getKey(): Promise<CryptoKey> | null {
   return keyPromise;
 }
 
-export async function createSessionToken(username: string): Promise<string> {
+export async function createSessionToken(username: string, role: Role = "admin", version = 0): Promise<string> {
   const key = getKey();
   if (!key) throw new Error("AUTH_SECRET is missing or shorter than 32 characters");
   const now = Math.floor(Date.now() / 1000);
-  const body = b64url(enc.encode(JSON.stringify({ u: username, iat: now, exp: now + SESSION_MAX_AGE } satisfies Payload)));
+  const body = b64url(enc.encode(JSON.stringify({ u: username, r: role, v: version, iat: now, exp: now + SESSION_MAX_AGE } satisfies Payload)));
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await key, enc.encode(body)));
   return `${body}.${b64url(sig)}`;
 }
 
-/** Returns the username for a valid, unexpired token, otherwise null. */
-export async function verifySessionToken(token: string | undefined): Promise<string | null> {
+/**
+ * Returns who a valid, unexpired token belongs to, otherwise null.
+ * For a cashier this only proves the token is genuine: the server also checks the account is still active (lib/auth).
+ */
+export async function verifySessionToken(token: string | undefined): Promise<Session | null> {
   if (!token || token.length > 1024) return null;
   const key = getKey();
   if (!key) return null;
@@ -61,8 +67,9 @@ export async function verifySessionToken(token: string | undefined): Promise<str
     const p = JSON.parse(new TextDecoder().decode(fromB64url(body))) as Payload;
     if (typeof p.u !== "string" || typeof p.exp !== "number") return null;
     if (p.exp <= Math.floor(Date.now() / 1000)) return null;
-    if (p.u !== process.env.ADMIN_USERNAME) return null; // username changed → old sessions die
-    return p.u;
+    const role: Role = p.r === "cashier" ? "cashier" : "admin";
+    if (role === "admin" && p.u !== process.env.ADMIN_USERNAME) return null; // username changed → old sessions die
+    return { username: p.u, role, version: typeof p.v === "number" ? p.v : 0 };
   } catch {
     return null;
   }

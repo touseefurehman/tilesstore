@@ -1,11 +1,11 @@
-import { requireUser } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 /** Sends a stored document. ?download=1 saves it instead of opening it in the browser. */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  await requireUser();
+  await requireAdmin();
   const id = Number((await params).id);
   const found = Number.isInteger(id) && id > 0 ? await getStore().getDocData(id) : null;
   if (!found) return new Response("Not found", { status: 404 });

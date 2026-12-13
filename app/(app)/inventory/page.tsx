@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 import { forecast } from "@/lib/analytics";
 import { money, num, dateShort, plural } from "@/lib/format";
@@ -12,6 +13,7 @@ const RISK = {
 } as const;
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const params = flat(await searchParams);
   const store = getStore();
   const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);

@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { buckets, productStats, yoy, type Period } from "@/lib/analytics";
@@ -10,6 +11,7 @@ import { ComboChart } from "@/components/Charts";
 export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const sp = flat(await searchParams);
   const period: Period = sp.period === "quarterly" || sp.period === "yearly" ? sp.period : "monthly";
   const store = getStore();

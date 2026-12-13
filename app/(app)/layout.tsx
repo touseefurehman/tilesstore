@@ -11,9 +11,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <div className="shell">
       <nav className="side" aria-label="Main">
         <Link href="/" className="logo"><img src="/brand/emir-logo-light.png" alt="Emir" /><small>{businessName}</small></Link>
-        <Nav>
+        <Nav role={user.role}>
           <div className="foot">
-            <div>Signed in as <b>{user}</b></div>
+            <div>Signed in as <b>{user.name}</b>{user.role === "cashier" && <><br /><small>Cashier</small></>}</div>
             <form action={logout}><button className="signout">Sign out</button></form>
           </div>
         </Nav>

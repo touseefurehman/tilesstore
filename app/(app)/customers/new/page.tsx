@@ -1,9 +1,11 @@
+import { requireAdmin } from "@/lib/auth";
 import Link from "next/link";
 import { createCustomer } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { CustomerFields } from "../CustomerFields";
 
-export default function Page() {
+export default async function Page() {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   return (
     <>
       <p><Link href="/customers" style={{ color: "var(--mute)" }}>← All customers</Link></p>

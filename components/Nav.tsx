@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import type { Role } from "@/lib/session";
 
 const GROUPS: [string, [string, string, string][]][] = [
   ["Sell", [
@@ -21,17 +22,28 @@ const GROUPS: [string, [string, string, string][]][] = [
     ["/reports", "Reports", "M4 20V10M10 20V4M16 20v-7M22 20H2"],
   ]],
   ["Files", [["/documents", "Documents", "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"]]],
-  ["Store", [["/settings", "Settings", "M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4M16 4v4M8 10v4M14 16v4"]]],
+  ["Store", [
+    ["/staff", "Staff accounts", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"],
+    ["/settings", "Settings", "M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4M16 4v4M8 10v4M14 16v4"],
+  ]],
+];
+/** A cashier's menu: only the pages they can open (see lib/access.ts). */
+const CASHIER: typeof GROUPS = [
+  ["Sell", [
+    ["/", "Home", GROUPS[0][1][0][2]],
+    ["/pos", "New sale", GROUPS[0][1][1][2]],
+    ["/invoices", "My sales", GROUPS[0][1][2][2]],
+  ]],
 ];
 
-export function Nav({ children }: { children: React.ReactNode }) {
+export function Nav({ children, role }: { children: React.ReactNode; role: Role }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   return (
     <>
       <button type="button" className="menu-btn" aria-expanded={open} aria-controls="menu" onClick={() => setOpen(!open)}>{open ? "Close" : "Menu"}</button>
       <div id="menu" className={open ? "menu open" : "menu"}>
-        {GROUPS.map(([title, links]) => (
+        {(role === "cashier" ? CASHIER : GROUPS).map(([title, links]) => (
           <div key={title} className="nav-group">
             <div className="nav-title">{title}</div>
             {links.map(([href, text, d]) => {

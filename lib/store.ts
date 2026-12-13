@@ -2,7 +2,7 @@ import "server-only";
 import { neon } from "@neondatabase/serverless";
 import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
-import type { Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
+import type { Staff, StaffLogin, Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
 import { WALK_IN } from "./types";
 import { taxLines, type Tax } from "./tax";
 import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
@@ -51,6 +51,15 @@ export interface Store {
   adjustStock(id: number, delta: number, reason: string): Promise<void>;
   listAdjustments(productId: number): Promise<StockAdjustment[]>;
   updateExpense(id: number, input: ExpenseUpdate): Promise<void>;
+  // staff (cashier accounts)
+  listStaff(): Promise<Staff[]>;
+  /** Looks a cashier up by username, ignoring case, with the password hash, for signing in. */
+  staffLogin(username: string): Promise<StaffLogin | null>;
+  createStaff(input: { username: string; name: string; passwordHash: string }): Promise<Staff>;
+  updateStaff(id: number, input: { name: string; active: boolean }): Promise<void>;
+  /** Also ends the cashier's open sessions. */
+  setStaffPassword(id: number, passwordHash: string): Promise<void>;
+  deleteStaff(id: number): Promise<void>;
   // open accounts
   listAccounts(): Promise<Account[]>;
   /** Marks an open-account invoice as paid. Later sales on account start a new one. */
@@ -84,6 +93,7 @@ const NAME_TAKEN = "A customer with that name already exists.";
 const HAS_INVOICES = "This customer has invoices, so they can't be deleted.";
 const NEED_CUSTOMER = "Choose or type the customer for an open-account sale.";
 const NEED_SIGNOFF = "A price was changed: enter the name or initials of who approved it.";
+const USERNAME_TAKEN = "That user ID is already used.";
 const FOLDER_NOT_EMPTY = "Only empty folders can be deleted. Move or delete what is inside first.";
 
 /** Makes dates on the server follow the store's own clock instead of the host's (UTC on Vercel). */
@@ -123,8 +133,10 @@ function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]
 
 /* ----------------------- LOCAL DEVELOPMENT (memory) ------------------------------ */
 function memoryStore(): Store {
-  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string>; __accounts?: Account[]; __folders?: DocFolder[]; __docs?: (DocFile & { base64: string })[] };
-  const accounts = (g.__accounts ??= []), folders = (g.__folders ??= []), docs = (g.__docs ??= []);
+  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string>; __accounts?: Account[]; __folders?: DocFolder[]; __docs?: (DocFile & { base64: string })[]; __staff?: StaffLogin[] };
+  const accounts = (g.__accounts ??= []), folders = (g.__folders ??= []), docs = (g.__docs ??= []), staff = (g.__staff ??= []);
+  const member = (id: number) => { const m = staff.find((x) => x.id === id); if (!m) throw new UserError("Staff member not found"); return m; };
+  const publicStaff = ({ passwordHash: _, ...m }: StaffLogin): Staff => ({ ...m });
   const nextId = (list: { id: number }[]) => Math.max(0, ...list.map((x) => x.id)) + 1;
   const db = (g.__tiles ??= buildSeed());
   const adj = (g.__adj ??= []);
@@ -187,7 +199,7 @@ function memoryStore(): Store {
       const sale: Sale = {
         id, invoiceNo: `INV-${String(id).padStart(5, "0")}`, createdAt: new Date().toISOString(),
         customerId: c?.id ?? null, customer: c?.name ?? WALK_IN, paymentMethod: input.paymentMethod, paymentRef: input.paymentRef, ...priced,
-        accountId, discountBy: input.discountBy?.trim() ?? "",
+        accountId, discountBy: input.discountBy?.trim() ?? "", cashier: input.cashier ?? "",
       };
       for (const i of priced.items) { const p = db.products.find((x) => x.id === i.productId); if (p) p.stock -= i.qty; }
       db.sales.push(sale);
@@ -268,6 +280,17 @@ function memoryStore(): Store {
       }
       db.expenses.splice(i, 1);
     },
+    async listStaff() { return staff.map(publicStaff); },
+    async staffLogin(username) { const m = staff.find((x) => x.username.toLowerCase() === username.toLowerCase()); return m ? { ...m } : null; },
+    async createStaff(input) {
+      if (staff.some((x) => x.username.toLowerCase() === input.username.toLowerCase())) throw new UserError(USERNAME_TAKEN);
+      const m: StaffLogin = { ...input, id: nextId(staff), active: true, version: 1, createdAt: new Date().toISOString() };
+      staff.push(m);
+      return publicStaff(m);
+    },
+    async updateStaff(id, input) { const m = member(id); if (m.active !== input.active) m.version++; Object.assign(m, input); },
+    async setStaffPassword(id, passwordHash) { const m = member(id); m.passwordHash = passwordHash; m.version++; },
+    async deleteStaff(id) { member(id); staff.splice(staff.findIndex((x) => x.id === id), 1); },
     async listAccounts() { return accounts.map((a) => ({ ...a, customer: customers.find((c) => c.id === a.customerId)?.name ?? a.customer })); },
     async closeAccount(id, method, ref) {
       const a = accounts.find((x) => x.id === id);
@@ -375,15 +398,20 @@ function neonStore(url: string): Store {
     await q(`create table if not exists documents (
       id serial primary key, folder_id int references doc_folders(id), name text not null, mime text not null, size int not null,
       note text not null default '', data text not null, created_at timestamptz not null default now())`);
+    await q(`alter table sales add column if not exists cashier text not null default ''`);
+    await q(`create table if not exists staff (
+      id serial primary key, username text not null, name text not null, password_hash text not null,
+      active boolean not null default true, version int not null default 1, created_at timestamptz not null default now())`);
+    await q(`create unique index if not exists staff_username on staff(lower(username))`);
     await loadSettings();
   });
   const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505";
 
   type ProductRow = { id: number; sku: string; name: string; category: string; subcategory: string; supplier: string; unit: string; cost_cents: number; price_cents: number; stock: number; min_stock: number; active: boolean };
-  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; taxes: Sale["taxes"] | null; payment_method: Sale["paymentMethod"]; payment_ref: string; items: Sale["items"] | null; account_id: number | null; discount_by: string };
+  type SaleRow = { id: number; invoice_no: string; created_at: string; customer_id: number | null; customer: string; subtotal_cents: number; tax_cents: number; total_cents: number; taxes: Sale["taxes"] | null; payment_method: Sale["paymentMethod"]; payment_ref: string; items: Sale["items"] | null; account_id: number | null; discount_by: string; cashier: string };
   const mapProduct = (r: ProductRow): Product => ({ id: r.id, sku: r.sku, name: r.name, category: r.category, subcategory: r.subcategory ?? "", supplier: r.supplier ?? "", unit: r.unit, costCents: r.cost_cents, priceCents: r.price_cents, stock: r.stock, minStock: r.min_stock, active: r.active });
-  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, taxes: r.taxes ?? [{ name: "Sales tax", pct: r.subtotal_cents ? Math.round((r.tax_cents / r.subtotal_cents) * 1000) / 10 : 0, cents: r.tax_cents }], paymentMethod: r.payment_method, paymentRef: r.payment_ref, items: r.items ?? [], accountId: r.account_id, discountBy: r.discount_by ?? "" });
-  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.taxes, s.payment_method, s.payment_ref, s.account_id, s.discount_by,
+  const mapSale = (r: SaleRow): Sale => ({ id: r.id, invoiceNo: r.invoice_no, createdAt: r.created_at, customerId: r.customer_id, customer: r.customer, subtotalCents: r.subtotal_cents, taxCents: r.tax_cents, totalCents: r.total_cents, taxes: r.taxes ?? [{ name: "Sales tax", pct: r.subtotal_cents ? Math.round((r.tax_cents / r.subtotal_cents) * 1000) / 10 : 0, cents: r.tax_cents }], paymentMethod: r.payment_method, paymentRef: r.payment_ref, items: r.items ?? [], accountId: r.account_id, discountBy: r.discount_by ?? "", cashier: r.cashier ?? "" });
+  const SALE_SELECT = `select s.id, s.invoice_no, to_char(s.created_at at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS"Z"') created_at, s.customer_id, s.customer, s.subtotal_cents, s.tax_cents, s.total_cents, s.taxes, s.payment_method, s.payment_ref, s.account_id, s.discount_by, s.cashier,
     coalesce((select json_agg(json_build_object('productId', i.product_id, 'qty', i.qty, 'listPriceCents', coalesce(i.list_price_cents, i.unit_price_cents), 'unitPriceCents', i.unit_price_cents, 'unitCostCents', i.unit_cost_cents)) from sale_items i where i.sale_id = s.id), '[]'::json) items
     from sales s`;
 
@@ -395,6 +423,10 @@ function neonStore(url: string): Store {
   type DocRow = { id: number; folder_id: number | null; name: string; mime: string; size: number; note: string; created_at: string };
   const DOC_COLS = `id, folder_id, name, mime, size, note, ${iso("created_at")} created_at`;
   const mapDoc = (r: DocRow): DocFile => ({ id: r.id, folderId: r.folder_id, name: r.name, mime: r.mime, size: r.size, note: r.note, createdAt: r.created_at });
+
+  type StaffRow = { id: number; username: string; name: string; active: boolean; version: number; created_at: string };
+  const STAFF_COLS = `id, username, name, active, version, ${iso("created_at")} created_at`;
+  const mapStaff = (r: StaffRow): Staff => ({ id: r.id, username: r.username, name: r.name, active: r.active, version: r.version, createdAt: r.created_at });
 
   type CardRow = { id: string; status: CardStatus; data: Omit<CardPayment, "id" | "status" | "createdAt">; created_at: string | Date };
   const mapCard = (r: CardRow): CardPayment => ({ ...r.data, id: r.id, status: r.status, createdAt: new Date(r.created_at).toISOString() });
@@ -470,15 +502,15 @@ function neonStore(url: string): Store {
          cust as (insert into customers(name, phone) select $11::text, $12::text where $10::int is null and $11::text <> ''
                   on conflict (lower(name)) do update set phone = case when customers.phone = '' then excluded.phone else customers.phone end
                   returning id, name),
-         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes, card_payment_id, account_id, discount_by)
-                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb, $16::text, $17::int, $18::text from n returning id),
+         ins as (insert into sales(id, invoice_no, customer, subtotal_cents, tax_cents, total_cents, payment_ref, customer_id, payment_method, taxes, card_payment_id, account_id, discount_by, cashier)
+                 select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb, $16::text, $17::int, $18::text, $19::text from n returning id),
          li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents, list_price_cents)
                 select ins.id, x.pid, x.q, x.pr, x.c, x.lp from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[],$13::int[]) as x(pid,q,pr,c,lp) returning product_id, qty),
          upd as (update products p set stock = p.stock - t.qty from (select product_id, sum(qty) qty from li group by product_id) t where p.id = t.product_id returning p.id)
          select id from ins`,
         [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
          priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
-         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes), card?.id ?? null, accountId, input.discountBy?.trim() ?? ""],
+         picked?.id ?? null, typedName(input), input.customerPhone, priced.items.map((i) => i.listPriceCents), input.paymentMethod, JSON.stringify(priced.taxes), card?.id ?? null, accountId, input.discountBy?.trim() ?? "", input.cashier ?? ""],
       ).catch((e) => { if (card && isUnique(e)) return null; throw e; });
       // two requests recorded the same card payment at once: the other one won
       if (!rows) return (await made())!;
@@ -603,6 +635,33 @@ function neonStore(url: string): Store {
         await q(`delete from expenses where id=$1`, [id]);
       }
     },
+    async listStaff() {
+      await ready;
+      return (await q<StaffRow>(`select ${STAFF_COLS} from staff order by lower(name)`)).map(mapStaff);
+    },
+    async staffLogin(username) {
+      await ready;
+      const r = await q<StaffRow & { password_hash: string }>(`select ${STAFF_COLS}, password_hash from staff where lower(username) = lower($1)`, [username]);
+      return r[0] ? { ...mapStaff(r[0]), passwordHash: r[0].password_hash } : null;
+    },
+    async createStaff(input) {
+      await ready;
+      try {
+        return mapStaff((await q<StaffRow>(`insert into staff(username, name, password_hash) values ($1, $2, $3) returning ${STAFF_COLS}`, [input.username, input.name, input.passwordHash]))[0]);
+      } catch (e) { if (isUnique(e)) throw new UserError(USERNAME_TAKEN); throw e; }
+    },
+    async updateStaff(id, input) {
+      await ready;
+      // turning an account off (or on) also ends its open sessions
+      const r = await q(`update staff set name = $2, version = version + (case when active <> $3 then 1 else 0 end), active = $3 where id = $1 returning id`, [id, input.name, input.active]);
+      if (!r.length) throw new UserError("Staff member not found");
+    },
+    async setStaffPassword(id, passwordHash) {
+      await ready;
+      const r = await q(`update staff set password_hash = $2, version = version + 1 where id = $1 returning id`, [id, passwordHash]);
+      if (!r.length) throw new UserError("Staff member not found");
+    },
+    async deleteStaff(id) { await ready; await q(`delete from staff where id = $1`, [id]); },
     async listAccounts() {
       await ready;
       const rows = await q<{ id: number; customer_id: number; name: string; opened_at: string; closed_at: string | null; paid_method: string; paid_ref: string }>(

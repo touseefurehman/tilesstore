@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { createProduct } from "@/app/actions";
@@ -7,6 +8,7 @@ import { ProductFields, productLists } from "../ProductFields";
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const lists = productLists(await getStore().listProducts());
   return (
     <>

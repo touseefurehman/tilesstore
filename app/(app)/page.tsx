@@ -1,3 +1,5 @@
+import { requireUser } from "@/lib/auth";
+import { CashierHome } from "./CashierHome";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { buckets, forecast, bestSellers } from "@/lib/analytics";
@@ -11,6 +13,8 @@ import RunOutCard, { type RunOutItem } from "@/components/RunOutCard";
 export const dynamic = "force-dynamic";
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ p?: string }> }) {
+  const user = await requireUser();
+  if (user.role === "cashier") return <CashierHome user={user} />;
   const ytd = (await searchParams).p === "ytd";
   const store = getStore();
   const [products, sales, expenses, accounts] = await Promise.all([store.listProducts(), store.listSales(), store.listExpenses(), store.listAccounts()]);

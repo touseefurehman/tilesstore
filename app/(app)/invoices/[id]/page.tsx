@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
+import { requireUser } from "@/lib/auth";
 import { money, dateShort, plural } from "@/lib/format";
 import { PAYMENT_METHODS, accountNo, isFree } from "@/lib/types";
 import { PrintButton } from "./PrintButton";
@@ -14,18 +15,22 @@ const amount = (cents: number) => (cents / 100).toLocaleString("en-CA", { minimu
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const store = getStore();
+  const user = await requireUser();
   const [sale, products, biz] = await Promise.all([store.getSale(+id), store.listProducts(), store.getSettings()]);
-  if (!sale) notFound();
+  // a cashier can open only the invoices they made (changing the number in the address shows nothing else)
+  if (!sale || (user.role === "cashier" && sale.cashier !== user.username)) notFound();
+  const admin = user.role === "admin";
   const customer = sale.customerId ? await store.getCustomer(sale.customerId) : null;
+  const servedBy = !sale.cashier ? "" : sale.cashier === process.env.ADMIN_USERNAME ? sale.cashier : (await store.staffLogin(sale.cashier))?.name ?? sale.cashier;
   const saved = sale.items.reduce((a, i) => a + i.qty * (i.listPriceCents - i.unitPriceCents), 0);
   const policy = biz.returnPolicy.split("\n").filter((l) => l.trim());
   return (
     <>
       <div className="row noprint" style={{ maxWidth: 816, margin: "0 auto 14px" }}>
         <Link className="btn ghost sm" href="/pos">+ New sale</Link>
-        <Link className="btn ghost sm" href="/invoices">All invoices</Link>
-        {customer && <Link className="btn ghost sm" href={`/customers/${customer.id}`}>Customer history</Link>}
-        {sale.accountId && <Link className="btn ghost sm" href={`/accounts/${sale.accountId}`}>Account invoice {accountNo(sale.accountId)}</Link>}
+        <Link className="btn ghost sm" href="/invoices">{admin ? "All invoices" : "My sales"}</Link>
+        {admin && customer && <Link className="btn ghost sm" href={`/customers/${customer.id}`}>Customer history</Link>}
+        {admin && sale.accountId && <Link className="btn ghost sm" href={`/accounts/${sale.accountId}`}>Account invoice {accountNo(sale.accountId)}</Link>}
         <PrintButton />
       </div>
       <div className="invoice inv">
@@ -46,6 +51,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
             <tbody>
               <tr><th>INVOICE NUMBER</th><td>{sale.invoiceNo}</td></tr>
               <tr><th>INVOICE DATE</th><td>{dateShort(sale.createdAt)}</td></tr>
+              {servedBy && <tr><th>SERVED BY</th><td>{servedBy}</td></tr>}
               <tr><th>PAYMENT</th><td>{sale.accountId ? `Open account ${accountNo(sale.accountId)}` : <>{PAYMENT_METHODS[sale.paymentMethod]}{sale.paymentRef && ` · ${sale.paymentRef}`}</>}</td></tr>
             </tbody>
           </table>

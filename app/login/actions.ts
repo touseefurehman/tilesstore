@@ -3,6 +3,8 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { authConfigured, clientIp } from "@/lib/auth";
 import { verifyPassword } from "@/lib/password";
+import { getStore } from "@/lib/store";
+import { canOpen } from "@/lib/access";
 import { clearAttempts, registerAttempt } from "@/lib/rateLimit";
 import { SESSION_COOKIE, SESSION_MAX_AGE, createSessionToken } from "@/lib/session";
 
@@ -28,20 +30,24 @@ export async function login(_: LoginState, form: FormData): Promise<LoginState> 
   const gate = await registerAttempt(ip, username);
   if (!gate.allowed) return { error: `Too many attempts. Try again in ${waitText(gate.retryAfterSec)}.` };
 
-  // Always run the (slow) hash check, even for a wrong username, so timing reveals nothing.
-  const passOk = await verifyPassword(password, process.env.ADMIN_PASSWORD_HASH);
-  const userOk = username === process.env.ADMIN_USERNAME;
-  if (!(passOk && userOk)) return { error: "Wrong user ID or password." };
+  // The admin comes from the server settings; cashiers from the staff list.
+  // Always run exactly one (slow) hash check, even for a wrong or disabled user ID, so timing reveals nothing.
+  const isAdmin = username === process.env.ADMIN_USERNAME;
+  const staff = isAdmin ? null : await getStore().staffLogin(username);
+  const passOk = await verifyPassword(password, isAdmin ? process.env.ADMIN_PASSWORD_HASH : staff?.active ? staff.passwordHash : undefined);
+  if (!passOk || (!isAdmin && !staff?.active)) return { error: "Wrong user ID or password." };
 
   await clearAttempts(ip, username);
-  (await cookies()).set(SESSION_COOKIE, await createSessionToken(username), {
+  const token = isAdmin ? await createSessionToken(username, "admin") : await createSessionToken(staff!.username, "cashier", staff!.version);
+  (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
     maxAge: SESSION_MAX_AGE,
   });
-  redirect(safeNext(form.get("next")));
+  const next = safeNext(form.get("next"));
+  redirect(canOpen(isAdmin ? "admin" : "cashier", next.split("?")[0]) ? next : "/");
 }
 
 export async function logout() {

@@ -27,7 +27,7 @@ export function OpenPayments({ list }: { list: OpenPayment[] }) {
     setBusy(id);
     const r = await cardCall(id, op);
     setBusy("");
-    if (r.status === "done") return router.push(`/invoices/${r.saleId}`);
+    if (r.status === "done") { router.refresh(); return router.push(`/invoices/${r.saleId}`); } // saved by an API route, which can't clear the browser's page cache
     setNotes((n) => ({ ...n, [id]: r.note ?? "" }));
     if (r.status === "failed") router.refresh();
   }

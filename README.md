@@ -37,6 +37,15 @@ If any of them is missing, nobody can sign in (the app fails closed).
 - With `DATABASE_URL` set, counters live in Neon (`login_attempts` table) and are shared by all Vercel instances. Without it they are in memory, which is fine locally but **not** on Vercel. Use Neon in production.
 - Sessions are HMAC-signed, `HttpOnly`, `Secure`, `SameSite=Lax` cookies that expire after 12 hours.
 
+## Staff (cashier) accounts
+
+The login above is the **admin**, who sees everything. Cashiers get their own accounts under **Staff accounts** (admin only): name, user ID and password.
+
+- A cashier sees only: their own home page (today's sales), **New sale**, **My sales** (only sales they rang up) and those invoices.
+- Every other page, download and action is admin only. This is checked on the server (`proxy.ts`, `lib/access.ts`, and again in each page, action and route), so typing an admin address just sends a cashier home.
+- Turning an account off or changing its password signs that cashier out everywhere at once.
+- Each sale records who made it; the invoice shows "Served by".
+
 ## Use Neon (persistent)
 
 1. Create a project at <https://neon.tech> and copy the connection string.

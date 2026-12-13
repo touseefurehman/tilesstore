@@ -68,7 +68,12 @@ export type Sale = {
   items: SaleItem[];
   accountId: number | null; // open-account invoice this sale was charged to
   discountBy: string; // who signed off a price change ("" = none)
+  cashier: string; // username of who rang it up ("" = before staff accounts existed)
 };
+
+/** A cashier account. The admin account comes from the server settings, not from here. */
+export type Staff = { id: number; username: string; name: string; active: boolean; version: number; createdAt: string };
+export type StaffLogin = Staff & { passwordHash: string };
 
 /** An open-account invoice: sales on account compile here until the customer pays. */
 export type Account = {
@@ -106,6 +111,8 @@ export type CheckoutInput = {
   paymentMethod: PaymentMethod;
   paymentRef: string;
   discountBy?: string;
+  /** Set on the server from the signed-in user, never taken from the browser. */
+  cashier?: string;
   /** `free`: how many of `qty` are given away (still taken out of stock, charged $0). */
   lines: { productId: number; qty: number; discount?: Discount; free?: number }[];
 };

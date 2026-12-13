@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 import { cloverStatus } from "@/lib/clover";
 import { disconnectClover, saveMachine, keepData, saveSettings, startFresh } from "@/app/actions";
@@ -8,6 +9,7 @@ import { num } from "@/lib/format";
 export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ clover?: string }> }) {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const { clover: cloverMsg } = await searchParams;
   const store = getStore();
   const s = await store.getSettings();

@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getStore } from "@/lib/store";
@@ -13,6 +14,7 @@ export const dynamic = "force-dynamic";
 const METHODS = ["Cheque", "E-transfer", "Cash", "Card", "Other"];
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
+  await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const { id } = await params;
   const store = getStore();
   const [accounts, sales, products, biz] = await Promise.all([store.listAccounts(), store.listSales(), store.listProducts(), store.getSettings()]);

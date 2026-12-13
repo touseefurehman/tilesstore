@@ -6,10 +6,11 @@ import { getStore, UserError } from "@/lib/store";
 
 /** Saves a card payment that is about to be taken, and returns its id. Nothing is charged yet. */
 export async function POST(req: Request) {
-  if (!(await currentUser())) return Response.json({ error: "Please sign in again." }, { status: 401 });
+  const user = await currentUser();
+  if (!user) return Response.json({ error: "Please sign in again." }, { status: 401 });
   try {
     const body = await req.json();
-    const input = parseCheckout({ ...body, paymentMethod: "card" });
+    const input = { ...parseCheckout({ ...body, paymentMethod: "card" }), cashier: user.username };
     if (!(await cloverStatus()).ready) throw new UserError("The card machine isn't set up. See Settings.");
     const priced = await getStore().quote(input);
     if (priced.totalCents !== body.expectedCents) throw new UserError("A price or the tax changed. Reload the page and check the total.");

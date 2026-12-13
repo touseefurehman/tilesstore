@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { requireUser } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
 import { CloverError, cloverConfigured, connect } from "@/lib/clover";
 
 /** Clover sends the owner back here. connect() also checks it is the right merchant. */
 export async function GET(req: NextRequest) {
-  await requireUser();
+  await requireAdmin();
   const code = req.nextUrl.searchParams.get("code");
   let msg = "connected";
   if (!cloverConfigured() || !code || !req.cookies.get("clover_connect")) msg = "The connection was not started from Settings. Please try again.";

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getStore } from "@/lib/store";
+import { requireUser } from "@/lib/auth";
 import { Filters } from "@/components/Filters";
 import { Pager } from "@/components/Pager";
 import { discountOf, filterSales, flat, paginate, profitOf, rangeLabel } from "@/lib/filters";
@@ -10,8 +11,11 @@ export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const p = flat(await searchParams);
+  const user = await requireUser();
+  const cashier = user.role === "cashier"; // a cashier sees only the sales they made, and no costs or profit
   const store = getStore();
-  const [all, products, customers] = await Promise.all([store.listSales(), store.listProducts(), store.listCustomers()]);
+  const [everything, products, customers] = await Promise.all([store.listSales(), store.listProducts(), cashier ? [] : store.listCustomers()]);
+  const all = cashier ? everything.filter((s) => s.cashier === user.username) : everything;
   const sales = filterSales(all, products, p);
   const { rows, page, pages } = paginate(sales, p);
   const sum = (f: (s: (typeof sales)[number]) => number) => sales.reduce((a, s) => a + f(s), 0);
@@ -23,11 +27,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
 
   return (
     <>
-      <div className="row between wrap"><div><h1>Sales &amp; invoices</h1><p className="sub">{rangeLabel(p)} · {num(sales.length)} sales</p></div><Link className="btn" href="/pos">New sale</Link></div>
-      <Filters action="/invoices" params={p} exportKind="sales" fields={[
+      <div className="row between wrap"><div><h1>{cashier ? "My sales" : "Sales & invoices"}</h1><p className="sub">{rangeLabel(p)} · {num(sales.length)} sales</p></div><Link className="btn" href="/pos">New sale</Link></div>
+      <Filters action="/invoices" params={p} exportKind={cashier ? undefined : "sales"} fields={[
         { type: "search", name: "q", label: "Invoice, customer or reference" },
         { type: "range" },
-        { type: "select", name: "customer", label: "Customer", any: "All customers", options: [["walkin", "Walk-in only"], ...byName(customers)] },
+        ...(cashier ? [] : [{ type: "select" as const, name: "customer", label: "Customer", any: "All customers", options: [["walkin", "Walk-in only"] as [string, string], ...byName(customers)] }]),
         { type: "select", name: "product", label: "Product", any: "All products", options: byName(products) },
         { type: "select", name: "cat", label: "Category", any: "All categories", options: [...new Set(products.map((x) => x.category))].sort().map((c) => [c, c]) },
         { type: "select", name: "pay", label: "Payment", any: "All methods", options: Object.entries(PAYMENT_METHODS) },
@@ -38,7 +42,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       <div className="grid g4" style={{ marginBottom: 16 }}>
         <div className="card kpi"><div className="l">Collected (incl. tax)</div><div className="v">{money(total)}</div><div className="d">{taxText || "No tax"}</div></div>
         <div className="card kpi"><div className="l">Sales before tax</div><div className="v">{money(net)}</div><div className="d">Average sale {money(sales.length ? net / sales.length : 0)}</div></div>
-        <div className="card kpi"><div className="l">Gross profit</div><div className="v">{money(profit)}</div><div className="d">{net ? ((profit / net) * 100).toFixed(1) : 0}% margin</div></div>
+        {!cashier && <div className="card kpi"><div className="l">Gross profit</div><div className="v">{money(profit)}</div><div className="d">{net ? ((profit / net) * 100).toFixed(1) : 0}% margin</div></div>}
         <div className="card kpi"><div className="l">Discounts given</div><div className="v">{money(sum(discountOf))}</div></div>
       </div>
       <div className="card table-card">
@@ -48,7 +52,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
             {rows.map((s) => { const d = discountOf(s); return (
               <tr key={s.id}>
                 <td><Link href={`/invoices/${s.id}`} prefetch={false}><b>{s.invoiceNo}</b></Link></td><td>{dateShort(s.createdAt)}</td>
-                <td>{s.customerId ? <Link className="tlink" href={`/customers/${s.customerId}`} prefetch={false}>{s.customer}</Link> : <span className="mute">{s.customer}</span>}</td>
+                <td>{s.customerId && !cashier ? <Link className="tlink" href={`/customers/${s.customerId}`} prefetch={false}>{s.customer}</Link> : <span className="mute">{s.customer}</span>}</td>
                 <td><span className="badge b-mute">{PAYMENT_METHODS[s.paymentMethod]}</span> <small className="mute">{s.paymentRef}</small></td>
                 <td className="r">{num(s.items.reduce((a, i) => a + i.qty, 0))}</td><td className="r">{d ? money(d) : "—"}</td><td className="r"><b>{money(s.totalCents)}</b></td>
                 <td className="r"><Link className="btn ghost sm" href={`/invoices/${s.id}`} prefetch={false}>Open</Link></td>

@@ -94,7 +94,7 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
   const cartInput = () => ({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, discountBy: changed ? signOff.trim() : "", lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount, free: l.free })) });
 
   function cardAnswer(id: string, r: CardReply) {
-    if (r.status === "done") return router.push(`/invoices/${r.saleId}`);
+    if (r.status === "done") { router.refresh(); return router.push(`/invoices/${r.saleId}`); } // saved by an API route, which can't clear the browser's page cache
     if (r.status === "failed") { setCard(null); setBusy(false); setErr(r.note ?? "The payment did not go through."); return; }
     setCard({ id, phase: "unknown", note: r.note ?? "" });
   }
