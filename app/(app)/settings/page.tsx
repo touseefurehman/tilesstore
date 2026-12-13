@@ -28,6 +28,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
             <div><label htmlFor="s-email">Email</label><input id="s-email" name="email" type="email" maxLength={200} defaultValue={s.email} /></div>
           </div>
           <label htmlFor="s-note">Message at the bottom of invoices</label><input id="s-note" name="invoiceNote" maxLength={500} defaultValue={s.invoiceNote} />
+          <label htmlFor="s-policy">Return policy (printed on invoices)</label><textarea id="s-policy" name="returnPolicy" rows={5} maxLength={1500} defaultValue={s.returnPolicy} />
+          <p className="hint" style={{ marginTop: 6 }}>One point per line. Put **stars** around words to print them in bold.</p>
           <h2 style={{ marginTop: 22 }}>Tax and time zone</h2>
           <TaxFields province={s.province} timezone={s.timezone} taxes={s.taxes} />
           <label htmlFor="s-taxno">GST/HST number (and PST/QST if you have one)</label><input id="s-taxno" name="taxNumber" maxLength={120} placeholder="12345 6789 RT0001" defaultValue={s.taxNumber} />

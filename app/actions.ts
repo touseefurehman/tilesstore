@@ -157,6 +157,30 @@ export async function deleteProduct(_: FormState, f: FormData): Promise<FormStat
   redirect("/manage/products?deleted=1");
 }
 
+export type ImportProduct = Pick<ProductInput, "sku" | "name" | "category" | "unit" | "supplier" | "costCents" | "priceCents" | "minStock"> & { stock: number };
+
+/** Saves a product list read from a spreadsheet (see lib/productCsv). */
+export async function importProducts(list: ImportProduct[]): Promise<FormState> {
+  return guarded(async () => {
+    if (!Array.isArray(list) || !list.length) throw new Invalid("There are no products to import.");
+    if (list.length > 3000) throw new Invalid("Import at most 3,000 products at a time.");
+    const whole = (v: unknown, max: number) => { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= max; };
+    const seen = new Set<string>();
+    const clean = list.map((p, n) => {
+      const t = (v: unknown, max: number) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, max);
+      const row = { sku: t(p.sku, 40).toUpperCase(), name: t(p.name, 200), category: t(p.category, 80), subcategory: "", unit: t(p.unit, 30).toLowerCase(), supplier: t(p.supplier, 120), costCents: p.costCents, priceCents: p.priceCents, minStock: p.minStock, stock: p.stock };
+      if (!row.sku || !row.name || !row.category || !row.unit) throw new Invalid(`Row ${n + 1}: needs a name, SKU, category and unit.`);
+      if (![row.costCents, row.priceCents].every((c) => whole(c, 100_000_000)) || !whole(row.minStock, 1_000_000) || !whole(row.stock, 10_000_000)) throw new Invalid(`Row ${n + 1} (${row.name}): a price or quantity is not valid.`);
+      if (seen.has(row.sku)) throw new Invalid(`SKU ${row.sku} appears twice.`);
+      seen.add(row.sku);
+      return row;
+    });
+    const { created, updated } = await getStore().importProducts(clean);
+    refresh();
+    return { ok: `Imported: ${created} new product${created === 1 ? "" : "s"}${updated ? `, ${updated} existing one${updated === 1 ? "" : "s"} updated` : ""}.` };
+  });
+}
+
 /* ------------------------------ expense management ------------------------------ */
 export async function updateExpense(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
@@ -257,15 +281,18 @@ export type PurchaseLine = {
   productId: number | null;
   newProduct?: { name: string; sku: string; category: string; subcategory: string; unit: string; priceCents: number; minStock: number };
   qty: number;
-  unitCostCents: number;
+  unitCostCents: number; // in CAD, freight included if it was spread
+  amountCents?: number; // exact line total in CAD (else qty × unit cost)
+  free?: boolean; // free of charge: stock added at no cost
   updateCost: boolean;
 };
 
 /** Records a supplier invoice: adds new products, then one inventory purchase per line (which adds the stock). */
-export async function savePurchase(input: { supplier: string; date: string; invoiceNo: string; lines: PurchaseLine[] }): Promise<FormState> {
+export async function savePurchase(input: { supplier: string; date: string; invoiceNo: string; note?: string; lines: PurchaseLine[] }): Promise<FormState> {
   return guarded(async () => {
     const supplier = String(input.supplier ?? "").trim().slice(0, 120);
     const ref = String(input.invoiceNo ?? "").trim().slice(0, 60);
+    input.note = String(input.note ?? "").trim().slice(0, 120);
     if (!supplier) throw new Invalid("Enter the supplier.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.date))) throw new Invalid("Enter a valid date.");
     const lines = Array.isArray(input.lines) ? input.lines : [];
@@ -273,6 +300,7 @@ export async function savePurchase(input: { supplier: string; date: string; invo
     for (const [n, l] of lines.entries()) {
       if (!Number.isInteger(l.qty) || l.qty < 1 || l.qty > 1_000_000) throw new Invalid(`Line ${n + 1}: quantity must be a whole number.`);
       if (!Number.isInteger(l.unitCostCents) || l.unitCostCents < 0) throw new Invalid(`Line ${n + 1}: enter the unit cost.`);
+      if (l.amountCents !== undefined && (!Number.isInteger(l.amountCents) || l.amountCents < 0)) throw new Invalid(`Line ${n + 1}: the line total is not valid.`);
       if (!l.productId && !l.newProduct) throw new Invalid(`Line ${n + 1}: pick a product or add it as new.`);
       if (l.newProduct && (!l.newProduct.name?.trim() || !l.newProduct.sku?.trim() || !l.newProduct.category?.trim() || !l.newProduct.unit?.trim())) throw new Invalid(`Line ${n + 1}: the new product needs a name, SKU, category and unit.`);
       if (l.newProduct && (!Number.isInteger(l.newProduct.priceCents) || l.newProduct.priceCents < 0)) throw new Invalid(`Line ${n + 1}: enter a selling price.`);
@@ -298,7 +326,7 @@ export async function savePurchase(input: { supplier: string; date: string; invo
       const p = (await store.listProducts()).find((x) => x.id === pid)!;
       await store.addExpense({
         date: input.date, vendor: supplier, kind: "inventory", category: "Inventory purchase",
-        description: `${ref ? `${ref} · ` : ""}${l.qty} × ${p.name}`.slice(0, 500), amountCents: l.qty * l.unitCostCents, productId: p.id, qty: l.qty,
+        description: `${ref ? `${ref} · ` : ""}${l.qty} × ${p.name}${l.free ? " (free of charge)" : ""}${input.note ? ` · ${input.note}` : ""}`.slice(0, 500), amountCents: l.amountCents ?? l.qty * l.unitCostCents, productId: p.id, qty: l.qty,
       });
     }
     refresh();
@@ -378,7 +406,7 @@ export async function saveSettings(_: FormState, f: FormData): Promise<FormState
     if (!validTimezone(timezone)) throw new Invalid("Choose a time zone from the list.");
     await getStore().saveSettings({
       businessName: str(f, "businessName", "Business name", 120), address: optStr(f, "address"), phone: optStr(f, "phone", 40),
-      email: optStr(f, "email", 200), invoiceNote: optStr(f, "invoiceNote"), taxNumber: optStr(f, "taxNumber", 120), province, taxes, timezone,
+      email: optStr(f, "email", 200), invoiceNote: optStr(f, "invoiceNote"), returnPolicy: optStr(f, "returnPolicy", 1500), taxNumber: optStr(f, "taxNumber", 120), province, taxes, timezone,
     });
     refresh();
     return { ok: "Settings saved." };

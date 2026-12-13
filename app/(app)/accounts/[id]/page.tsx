@@ -5,7 +5,7 @@ import { summarizeAccounts } from "@/lib/accounts";
 import { closeAccount } from "@/app/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { money, dateShort, plural } from "@/lib/format";
-import { accountNo } from "@/lib/types";
+import { accountNo, isFree } from "@/lib/types";
 import { PrintButton } from "../../invoices/[id]/PrintButton";
 
 export const dynamic = "force-dynamic";
@@ -53,7 +53,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                   <td className="nowrap">{k === 0 ? <><Link className="tlink" href={`/invoices/${s.id}`}>{dateShort(s.createdAt)}</Link><br /><small className="mute">{s.invoiceNo}</small></> : null}</td>
                   <td>{p?.name}<br /><small style={{ color: "var(--mute)" }}>{p?.sku}</small></td>
                   <td className="r">{i.qty} {p ? plural(p.unit) : ""}</td>
-                  <td className="r">{money(i.unitPriceCents)}</td>
+                  <td className="r">{isFree(i) ? <><s className="mute">{money(i.listPriceCents)}</s> <b className="free-tag">FREE</b></> : money(i.unitPriceCents)}</td>
                   <td className="r">{money(i.qty * i.unitPriceCents)}</td>
                 </tr>
               );

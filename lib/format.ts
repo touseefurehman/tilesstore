@@ -6,4 +6,4 @@ export const num = (n: number) => n.toLocaleString("en-CA");
 export const dateShort = (iso: string) =>
   new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
 export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export const plural = (unit: string) => (unit.endsWith("x") ? unit + "es" : unit + "s");
+export const plural = (unit: string) => (/(ft|s)$/.test(unit) ? unit : unit.endsWith("x") ? unit + "es" : unit + "s");

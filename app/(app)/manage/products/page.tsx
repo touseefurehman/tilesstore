@@ -39,7 +39,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           <h1>Products</h1>
           <p className="sub">Add, edit, re-price, adjust stock and archive the products you sell.</p>
         </div>
-        <div className="row"><Link className="btn ghost" href="/manage/import">Read supplier invoice</Link><Link className="btn" href="/manage/products/new">+ Add product</Link></div>
+        <div className="row"><Link className="btn ghost" href="/manage/products/upload">Import product list</Link><Link className="btn ghost" href="/manage/import">Read supplier invoice</Link><Link className="btn" href="/manage/products/new">+ Add product</Link></div>
       </div>
 
       <div className="grid g4" style={{ marginBottom: 16 }}>

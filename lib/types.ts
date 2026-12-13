@@ -35,6 +35,8 @@ export type SaleItem = {
   unitPriceCents: number; // actually charged, after discount
   unitCostCents: number;
 };
+/** Units given away: charged nothing, but they had a price. */
+export const isFree = (i: SaleItem) => i.unitPriceCents === 0 && i.listPriceCents > 0;
 
 export type Customer = {
   id: number;
@@ -104,7 +106,8 @@ export type CheckoutInput = {
   paymentMethod: PaymentMethod;
   paymentRef: string;
   discountBy?: string;
-  lines: { productId: number; qty: number; discount?: Discount }[];
+  /** `free`: how many of `qty` are given away (still taken out of stock, charged $0). */
+  lines: { productId: number; qty: number; discount?: Discount; free?: number }[];
 };
 
 export type ExpenseInput = Omit<Expense, "id">;

@@ -15,27 +15,45 @@ type Row = {
   updateCost: boolean;
   np: Omit<NewProduct, "priceCents"> & { price: string };
   skip: boolean;
+  free: boolean; // free of charge (FOC): stock added at no cost
 };
+/** Invoice header. Costs are typed in the invoice's currency; `rate` turns them into CAD. */
+type Head = { supplier: string; invoiceNo: string; date: string; totalCents: number; currency: string; rate: string; extra: string; spread: boolean };
 
 const today = () => new Date().toLocaleDateString("en-CA");
 const toCents = (s: string) => { const n = Number(String(s).replace(/[$,\s]/g, "")); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : NaN; };
+const blankHead = (): Head => ({ supplier: "", invoiceNo: "", date: today(), totalCents: 0, currency: "CAD", rate: "1", extra: "", spread: true });
+const fx = (cents: number, cur: string) => `${cur === "CAD" ? "" : `${cur} `}${(cents / 100).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** What each kept line really costs in CAD: converted, with freight and fees shared out by line value if asked. */
+function landed(rows: Row[], head: Head) {
+  const rate = head.currency === "CAD" ? 1 : Number(head.rate);
+  const value = (r: Row) => (r.skip || r.free ? 0 : (Number(r.qty) || 0) * (toCents(r.cost) || 0));
+  const all = rows.reduce((a, r) => a + value(r), 0);
+  const extra = head.spread ? toCents(head.extra) || 0 : 0;
+  return rows.map((r) => {
+    const qty = Number(r.qty) || 0;
+    const totalCad = Math.round((value(r) + (all ? (extra * value(r)) / all : 0)) * (rate > 0 ? rate : 0));
+    return { totalCad, unitCad: qty ? Math.round(totalCad / qty) : 0 };
+  });
+}
 
 export function Importer({ products, lists, ready }: { products: Product[]; lists: { categories: string[]; subcategories: string[]; suppliers: string[] }; ready: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
-  const [head, setHead] = useState({ supplier: "", invoiceNo: "", date: today(), totalCents: 0 });
+  const [head, setHead] = useState<Head>(blankHead);
   const [rows, setRows] = useState<Row[]>([]);
   const [search, setSearch] = useState<Record<number, string>>({});
 
   function load(data: ReadInvoice) {
-    setHead({ supplier: data.supplier, invoiceNo: data.invoiceNo, date: data.date || today(), totalCents: data.totalCents });
+    setHead({ ...blankHead(), supplier: data.supplier, invoiceNo: data.invoiceNo, date: data.date || today(), totalCents: data.totalCents, currency: data.currency, rate: data.currency === "CAD" ? "1" : "", extra: data.extraCents ? (data.extraCents / 100).toFixed(2) : "" });
     setRows(data.lines.map((l) => {
       const best = closest(products, l.description, l.sku, 1)[0];
       return {
         description: l.description, sku: l.sku, unit: l.unit, qty: String(l.qty), cost: (l.unitCostCents / 100).toFixed(2),
-        choice: best && best.score >= 10 ? best.product.id : null, updateCost: true, skip: false,
+        choice: best && best.score >= 10 ? best.product.id : null, updateCost: !l.free, skip: false, free: l.free,
         np: { name: l.description, sku: l.sku, category: "", subcategory: "", unit: l.unit.toLowerCase() || "box", price: "", minStock: 0 },
       };
     }));
@@ -56,31 +74,39 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
 
   const set = (i: number, change: Partial<Row>) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...change } : r)));
   const setNp = (i: number, change: Partial<Row["np"]>) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, np: { ...r.np, ...change } } : r)));
-  const addBlank = () => setRows((rs) => [...rs, { description: "", sku: "", unit: "", qty: "1", cost: "", choice: null, updateCost: true, skip: false, np: { name: "", sku: "", category: "", subcategory: "", unit: "box", price: "", minStock: 0 } }]);
+  const addBlank = () => setRows((rs) => [...rs, { description: "", sku: "", unit: "", qty: "1", cost: "", choice: null, updateCost: true, skip: false, free: false, np: { name: "", sku: "", category: "", subcategory: "", unit: "box", price: "", minStock: 0 } }]);
 
   const live = rows.filter((r) => !r.skip);
-  const total = live.reduce((a, r) => a + (Number(r.qty) || 0) * (toCents(r.cost) || 0), 0);
+  const foreign = head.currency !== "CAD";
+  const rateOk = !foreign || Number(head.rate) > 0;
+  const cad = landed(rows, head);
+  const total = live.filter((r) => !r.free).reduce((a, r) => a + (Number(r.qty) || 0) * (toCents(r.cost) || 0), 0);
+  const totalCad = cad.reduce((a, c, i) => a + (rows[i].skip ? 0 : c.totalCad), 0);
 
   async function save() {
     setErr(""); setOk("");
+    if (!rateOk) return setErr(`Enter the exchange rate: how many Canadian dollars one ${head.currency} cost.`);
+    if (Number.isNaN(toCents(head.extra || "0"))) return setErr("Freight and other charges must be an amount like 112.00.");
     const lines: PurchaseLine[] = [];
     for (const [n, r] of rows.entries()) {
       if (r.skip) continue;
       const qty = Number(r.qty), unitCostCents = toCents(r.cost);
       if (!Number.isInteger(qty) || qty < 1) return setErr(`Line ${n + 1}: enter a whole-number quantity.`);
-      if (Number.isNaN(unitCostCents)) return setErr(`Line ${n + 1}: enter the unit cost.`);
+      if (Number.isNaN(unitCostCents) && !r.free) return setErr(`Line ${n + 1}: enter the unit cost.`);
+      const costs = { unitCostCents: cad[n].unitCad, amountCents: cad[n].totalCad, free: r.free };
       if (r.choice === null) return setErr(`Line ${n + 1}: pick one of your products, or add it as new.`);
       if (r.choice === "new") {
         const priceCents = toCents(r.np.price);
         if (Number.isNaN(priceCents) || !r.np.price) return setErr(`Line ${n + 1}: enter the selling price for the new product.`);
-        lines.push({ productId: null, newProduct: { ...r.np, priceCents }, qty, unitCostCents, updateCost: false });
-      } else lines.push({ productId: r.choice, qty, unitCostCents, updateCost: r.updateCost });
+        lines.push({ productId: null, newProduct: { ...r.np, priceCents }, qty, ...costs, updateCost: false });
+      } else lines.push({ productId: r.choice, qty, ...costs, updateCost: r.updateCost && !r.free });
     }
     setBusy(true);
     try {
-      const res = await savePurchase({ ...head, lines });
+      const note = foreign ? `${head.currency} at ${head.rate}` : "";
+      const res = await savePurchase({ supplier: head.supplier, invoiceNo: head.invoiceNo, date: head.date, note, lines });
       if (res.error) setErr(res.error);
-      else { setOk(res.ok ?? "Saved."); setRows([]); setHead({ supplier: "", invoiceNo: "", date: today(), totalCents: 0 }); router.refresh(); }
+      else { setOk(res.ok ?? "Saved."); setRows([]); setHead(blankHead()); router.refresh(); }
     } catch { setErr("No reply from the server. Check Expenses before trying again, in case it was saved."); }
     setBusy(false);
   }
@@ -105,6 +131,13 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
               <div><label>Invoice number</label><input maxLength={60} value={head.invoiceNo} onChange={(e) => setHead({ ...head, invoiceNo: e.target.value })} /></div>
               <div><label>Date</label><input type="date" value={head.date} onChange={(e) => setHead({ ...head, date: e.target.value })} /></div>
             </div>
+            <div className="grid g3" style={{ marginTop: 10 }}>
+              <div><label>Prices are in</label><select value={head.currency} onChange={(e) => setHead({ ...head, currency: e.target.value, rate: e.target.value === "CAD" ? "1" : "" })}>{[...new Set(["CAD", "USD", "EUR", "CNY", head.currency])].map((c) => <option key={c} value={c}>{c}</option>)}</select></div>
+              {foreign && <div><label>1 {head.currency} = how many CAD</label><input inputMode="decimal" placeholder="e.g. 1.38 (from your bank)" value={head.rate} onChange={(e) => setHead({ ...head, rate: e.target.value })} /></div>}
+              <div><label>Freight, pallets &amp; fees ({head.currency})</label><input inputMode="decimal" placeholder="0.00" value={head.extra} onChange={(e) => setHead({ ...head, extra: e.target.value })} /></div>
+            </div>
+            <label className="check"><input type="checkbox" checked={head.spread} onChange={(e) => setHead({ ...head, spread: e.target.checked })} />Add freight and fees to the products&apos; cost, shared by line value (gives your true landed cost per unit)</label>
+            {foreign && <p className="hint" style={{ margin: "6px 0 0" }}>Type costs as printed on the invoice. They are converted to CAD when saved.</p>}
           </div>
 
           <h2>3. Match each line to your products</h2>
@@ -124,9 +157,10 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
                 {!r.skip && <>
                   <div className="grid g3" style={{ marginTop: 8 }}>
                     <div><label>Quantity</label><input inputMode="numeric" value={r.qty} onChange={(e) => set(i, { qty: e.target.value })} /></div>
-                    <div><label>Unit cost ($)</label><input inputMode="decimal" value={r.cost} onChange={(e) => set(i, { cost: e.target.value })} /></div>
-                    <div><label>Line total</label><input readOnly value={money((Number(r.qty) || 0) * (toCents(r.cost) || 0))} /></div>
+                    <div><label>Unit cost ({head.currency})</label><input inputMode="decimal" disabled={r.free} value={r.free ? "0.00" : r.cost} onChange={(e) => set(i, { cost: e.target.value })} /></div>
+                    <div><label>Your cost per unit (CAD)</label><input readOnly value={rateOk ? money(cad[i].unitCad) : "enter the rate"} title={rateOk ? `Line total ${money(cad[i].totalCad)}` : undefined} /></div>
                   </div>
+                  <label className="check"><input type="checkbox" checked={r.free} onChange={(e) => set(i, { free: e.target.checked, updateCost: !e.target.checked })} />Free of charge (FOC): add to stock at no cost</label>
                   <label style={{ marginTop: 10 }}>Closest products — pick one</label>
                   <input placeholder="Search your products…" value={q} onChange={(e) => setSearch({ ...search, [i]: e.target.value })} />
                   <div className="match">
@@ -138,8 +172,8 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
                     {!matches.length && <small className="mute" style={{ padding: 6 }}>No close match.</small>}
                     <button type="button" className={r.choice === "new" ? "on" : ""} onClick={() => set(i, { choice: "new" })}><b>+ Add as a new product</b></button>
                   </div>
-                  {chosen && toCents(r.cost) !== chosen.costCents && (
-                    <label className="check"><input type="checkbox" checked={r.updateCost} onChange={(e) => set(i, { updateCost: e.target.checked })} />Update {chosen.name}&apos;s cost from {money(chosen.costCents)} to {money(toCents(r.cost) || 0)}</label>
+                  {chosen && !r.free && rateOk && cad[i].unitCad !== chosen.costCents && (
+                    <label className="check"><input type="checkbox" checked={r.updateCost} onChange={(e) => set(i, { updateCost: e.target.checked })} />Update {chosen.name}&apos;s cost from {money(chosen.costCents)} to {money(cad[i].unitCad)}</label>
                   )}
                   {r.choice === "new" && (
                     <div className="grid g3" style={{ marginTop: 6 }}>
@@ -160,13 +194,14 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
           <div className="card" style={{ marginTop: 16 }}>
             <div className="row between wrap">
               <div>
-                <b>Total of the lines kept: {money(total)}</b>
-                {head.totalCents > 0 && <small className="mute"> · invoice total {money(head.totalCents)} (may include tax and freight)</small>}
+                <b>Products kept: {fx(total, head.currency)}{(toCents(head.extra) || 0) > 0 && ` + ${fx(toCents(head.extra), head.currency)} freight & fees`}</b>
+                {rateOk && <b> → {money(totalCad)} CAD{!head.spread && (toCents(head.extra) || 0) > 0 && " (freight not included)"}</b>}
+                {head.totalCents > 0 && <small className="mute"> · invoice total {fx(head.totalCents, head.currency)}</small>}
               </div>
               <button type="button" className="btn" disabled={busy || !live.length} onClick={save}>{busy ? "Saving…" : `Save ${live.length} line${live.length === 1 ? "" : "s"} and add stock`}</button>
             </div>
             {err && <div className="msg err" role="alert">{err}</div>}
-            <p className="hint" style={{ margin: "8px 0 0" }}>Each line is recorded as an inventory purchase under Expenses, and the quantity is added to stock.</p>
+            <p className="hint" style={{ margin: "8px 0 0" }}>Each line is recorded as an inventory purchase under Expenses (in CAD), and the quantity is added to stock. Lines bought by the bag or pallet add that many units: match them to a product sold the same way, or change the quantity to the units you sell.</p>
           </div>
         </>
       )}

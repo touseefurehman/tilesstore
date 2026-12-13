@@ -12,11 +12,11 @@ import { PAYMENT_METHODS, type PaymentMethod, type Product } from "@/lib/types";
 
 /** A payment in progress on the card machine. */
 type Card = { id: string; phase: "waiting" | "cancelling" | "unknown"; note: string };
-type Line = { qty: number; discount?: Discount };
-type Mode = "qty" | Discount["kind"];
+type Line = { qty: number; discount?: Discount; free?: number }; // free: how many of qty are given away
+type Mode = "qty" | Discount["kind"] | "free";
 /** What the number pad is editing. `fresh`: the next digit replaces the value instead of adding to it. */
 type Pad = { id: number; mode: Mode; text: string; fresh: boolean; typed: boolean; note: string };
-const MODES: [Mode, string][] = [["qty", "Quantity"], ["pct", "% off"], ["price", "Set price"]];
+const MODES: [Mode, string][] = [["qty", "Quantity"], ["pct", "% off"], ["price", "Set price"], ["free", "Free"]];
 const ALL = "All";
 
 export function POS({ products, customers, taxes, machine, initial }: { machine: boolean; taxes: Tax[]; products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
@@ -40,10 +40,10 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
   const subs = cat === ALL ? [] : Array.from(new Set(products.filter((p) => p.category === cat && p.subcategory).map((p) => p.subcategory))).sort();
   const shown = products.filter((p) => (cat === ALL || p.category === cat) && (sub === ALL || p.subcategory === sub) && `${p.name} ${p.sku} ${p.subcategory}`.toLowerCase().includes(q.toLowerCase()));
   const pickCat = (c: string) => { setCat(c); setSub(ALL); };
-  const lines = useMemo(() => Object.entries(cart).map(([id, l]) => { const p = products.find((x) => x.id === +id)!; return { p, ...l, unit: discounted(p.priceCents, l.discount) }; }), [cart, products]);
-  const subtotal = lines.reduce((a, l) => a + l.qty * l.unit, 0);
-  const saved = lines.reduce((a, l) => a + l.qty * (l.p.priceCents - l.unit), 0);
-  const changed = lines.some((l) => l.qty > 0 && l.unit !== l.p.priceCents);
+  const lines = useMemo(() => Object.entries(cart).map(([id, l]) => { const p = products.find((x) => x.id === +id)!; const free = Math.min(l.free ?? 0, l.qty); return { p, ...l, free, paid: l.qty - free, unit: discounted(p.priceCents, l.discount) }; }), [cart, products]);
+  const subtotal = lines.reduce((a, l) => a + l.paid * l.unit, 0);
+  const saved = lines.reduce((a, l) => a + l.paid * (l.p.priceCents - l.unit) + l.free * l.p.priceCents, 0);
+  const changed = lines.some((l) => (l.paid > 0 && l.unit !== l.p.priceCents) || l.free > 0);
   const needCustomer = pay === "account" && !customer.id && !customer.name.trim();
   const editing = pad && lines.find((l) => l.p.id === pad.id);
   const taxed = taxLines(subtotal, taxes);
@@ -56,7 +56,7 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
   function openPad(id: number, mode: Mode, line: Line) {
     dropEmpty(id);
     const d = line.discount;
-    const text = mode === "qty" ? String(line.qty) : d?.kind !== mode ? "" : mode === "price" ? (d.value / 100).toFixed(2) : String(d.value);
+    const text = mode === "qty" ? String(line.qty) : mode === "free" ? String(line.free ?? 0) : d?.kind !== mode ? "" : mode === "price" ? (d.value / 100).toFixed(2) : String(d.value);
     setPad({ id, mode, text, fresh: true, typed: false, note: "" });
   }
   function closePad() { dropEmpty(); setPad(null); }
@@ -72,24 +72,26 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
     let text = pad.fresh && key !== "⌫" ? "" : pad.text;
     if (key === "⌫") text = text.slice(0, -1);
     else if (key === "C") text = "";
-    else if (key === ".") { if (pad.mode === "qty" || text.includes(".")) return; text = (text || "0") + "."; }
+    else if (key === ".") { if (pad.mode === "qty" || pad.mode === "free" || text.includes(".")) return; text = (text || "0") + "."; }
     else text = (text + key).replace(/^0+(?=\d)/, "");
     if (/\.\d{3}/.test(text)) return;
-    const max = pad.mode === "qty" ? p.stock : pad.mode === "pct" ? 100 : 99999;
+    const max = pad.mode === "qty" ? p.stock : pad.mode === "free" ? editing.qty : pad.mode === "pct" ? 100 : 99999;
     let note = "";
     if (Number(text) > max) {
       text = pad.mode === "price" ? max.toFixed(2) : String(max);
-      note = pad.mode === "qty" ? `Only ${max} in stock` : pad.mode === "pct" ? "100% is the most" : "That price is too high";
+      note = pad.mode === "qty" ? `Only ${max} in stock` : pad.mode === "free" ? `Only ${max} in this sale: raise the quantity first` : pad.mode === "pct" ? "100% is the most" : "That price is too high";
     }
     const n = Number(text) || 0;
-    if (pad.mode === "qty") update(p.id, { qty: n });
+    // fewer units can't leave more of them free
+    if (pad.mode === "qty") update(p.id, { qty: n, free: Math.min(editing.free, n) || undefined });
+    else if (pad.mode === "free") update(p.id, { free: n || undefined });
     else if (pad.mode === "pct") update(p.id, { discount: n ? { kind: "pct", value: n } : undefined });
     // an empty price means "back to the normal price"
     else update(p.id, { discount: text === "" ? undefined : { kind: "price", value: Math.round(n * 100) } });
     setPad({ ...pad, text, note, fresh: false, typed: true });
   }
 
-  const cartInput = () => ({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, discountBy: changed ? signOff.trim() : "", lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount })) });
+  const cartInput = () => ({ customerId: customer.id, customer: customer.name, customerPhone: customer.phone, discountBy: changed ? signOff.trim() : "", lines: lines.filter((l) => l.qty > 0).map((l) => ({ productId: l.p.id, qty: l.qty, discount: l.discount, free: l.free })) });
 
   function cardAnswer(id: string, r: CardReply) {
     if (r.status === "done") return router.push(`/invoices/${r.saleId}`);
@@ -192,9 +194,10 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
                       {l.p.name}<br />
                       <small style={{ color: "var(--mute)" }}>{l.unit < l.p.priceCents && <><s>{money(l.p.priceCents)}</s> </>}{money(l.unit)} / {l.p.unit}</small><br />
                       <button type="button" className="link" onClick={() => openPad(l.p.id, l.discount?.kind ?? "pct", l)}>{!l.discount ? "Discount / change price" : l.discount.kind === "pct" ? `${l.discount.value}% off` : `Price set to ${money(l.discount.value)}`}</button>
+                      {" · "}<button type="button" className="link" onClick={() => openPad(l.p.id, "free", l)}>{l.free ? <b className="free-tag">{l.free} free</b> : "Give free"}</button>
                     </td>
                     <td><button type="button" className={`cell ${pad?.id === l.p.id && pad.mode === "qty" ? "on" : ""}`} aria-label={`Quantity of ${l.p.name}: ${l.qty}`} onClick={() => openPad(l.p.id, "qty", l)}>{l.qty}</button></td>
-                    <td className="r">{money(l.qty * l.unit)}</td>
+                    <td className="r">{money(l.paid * l.unit)}</td>
                     <td className="r"><button type="button" className="btn ghost sm" aria-label={`Remove ${l.p.name}`} onClick={() => remove(l.p.id)}>✕</button></td>
                   </tr>
                 ))}
@@ -203,9 +206,10 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
             </table>
             {pad && editing && (
               <div className="pad">
-                <div className="row between"><b>{editing.p.name}</b><span className="pad-value">{pad.mode === "price" && "$"}{pad.text || (pad.mode === "price" ? (editing.p.priceCents / 100).toFixed(2) : "0")}{pad.mode === "pct" && "%"}</span></div>
+                <div className="row between"><b>{editing.p.name}</b><span className="pad-value">{pad.mode === "price" && "$"}{pad.text || (pad.mode === "price" ? (editing.p.priceCents / 100).toFixed(2) : "0")}{pad.mode === "pct" && "%"}{pad.mode === "free" && " free"}</span></div>
                 {pad.note && <small role="status" style={{ color: "var(--bad)" }}>{pad.note}</small>}
                 {pad.mode === "price" && <small className="mute">New price per {editing.p.unit} (normally {money(editing.p.priceCents)}). Clear it to go back to the normal price.</small>}
+                {pad.mode === "free" && <small className="mute">How many of the {editing.qty} are given free (e.g. buy 10, get 1 free: quantity 11, free 1). They come out of stock but aren&apos;t charged, and the invoice shows them as FREE.</small>}
                 <div className="tabs" role="group" aria-label="What to change">
                   {MODES.map(([m, label]) => <button key={m} type="button" aria-pressed={m === pad.mode} className={m === pad.mode ? "on" : ""} onClick={() => openPad(pad.id, m, editing)}>{label}</button>)}
                 </div>
@@ -216,7 +220,7 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
             {saved > 0 && <div className="row between" style={{ color: "var(--ok)" }}><span>Discount</span><span>−{money(saved)}</span></div>}
             {changed && (
               <div className="signoff">
-                <label htmlFor="signoff">Price change approved by <b>(required)</b></label>
+                <label htmlFor="signoff">Discount or free items approved by <b>(required)</b></label>
                 <input id="signoff" maxLength={60} placeholder="Name or initials" value={signOff} onChange={(e) => setSignOff(e.target.value)} />
               </div>
             )}

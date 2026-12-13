@@ -44,6 +44,8 @@ export interface Store {
   createProduct(input: ProductInput): Promise<Product>;
   updateProduct(id: number, input: ProductInput): Promise<void>;
   setProductActive(id: number, active: boolean): Promise<void>;
+  /** Adds products in bulk; a SKU that already exists has its details updated but keeps its stock and type. */
+  importProducts(list: (ProductInput & { stock: number })[]): Promise<{ created: number; updated: number }>;
   /** Only allowed when the product has no sales or expenses; otherwise archive it. */
   deleteProduct(id: number): Promise<void>;
   adjustStock(id: number, delta: number, reason: string): Promise<void>;
@@ -99,11 +101,17 @@ const typedName = (input: CheckoutInput) => {
 function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]): Priced {
   const items = input.lines
     .filter((l) => l.qty > 0)
-    .map((l) => {
+    .flatMap((l) => {
       const p = products.find((x) => x.id === l.productId);
       if (!p || !p.active) throw new UserError("Unknown or archived product");
       if (p.stock < l.qty) throw new UserError(`Not enough stock for ${p.name} (have ${p.stock})`);
-      return { productId: p.id, qty: l.qty, listPriceCents: p.priceCents, unitPriceCents: discounted(p.priceCents, l.discount), unitCostCents: p.costCents };
+      const free = Math.min(l.free ?? 0, l.qty);
+      const item = { productId: p.id, listPriceCents: p.priceCents, unitCostCents: p.costCents };
+      // free units get a line of their own at $0, so revenue, cost and the invoice stay exact
+      return [
+        ...(l.qty > free ? [{ ...item, qty: l.qty - free, unitPriceCents: discounted(p.priceCents, l.discount) }] : []),
+        ...(free ? [{ ...item, qty: free, unitPriceCents: 0 }] : []),
+      ];
     });
   if (!items.length) throw new UserError("Cart is empty");
   if (items.some((i) => i.unitPriceCents !== i.listPriceCents) && !input.discountBy?.trim()) throw new UserError(NEED_SIGNOFF);
@@ -221,6 +229,15 @@ function memoryStore(): Store {
       Object.assign(p, { sku: input.sku, name: input.name, category: input.category, subcategory: input.subcategory, supplier: input.supplier, unit: input.unit, costCents: input.costCents, priceCents: input.priceCents, minStock: input.minStock });
     },
     async setProductActive(id, active) { prod(id).active = active; },
+    async importProducts(list) {
+      let created = 0, updated = 0;
+      for (const { stock, ...input } of list) {
+        const p = db.products.find((x) => x.sku.toLowerCase() === input.sku.toLowerCase());
+        if (p) { Object.assign(p, { ...input, subcategory: p.subcategory, supplier: input.supplier || p.supplier }); updated++; }
+        else { const n: Product = { ...input, stock, active: true, id: nextId(db.products) }; db.products.push(n); if (stock) logAdj(n.id, stock, "Opening stock (imported)"); created++; }
+      }
+      return { created, updated };
+    },
     async deleteProduct(id) {
       prod(id);
       if (db.sales.some((s) => s.items.some((i) => i.productId === id)) || db.expenses.some((e) => e.productId === id))
@@ -457,7 +474,7 @@ function neonStore(url: string): Store {
                  select n.id, 'INV-' || lpad(n.id::text, 5, '0'), coalesce((select name from cust), $1::text), $2, $3, $4, $5, coalesce($10::int, (select id from cust)), $14::text, $15::jsonb, $16::text, $17::int, $18::text from n returning id),
          li as (insert into sale_items(sale_id, product_id, qty, unit_price_cents, unit_cost_cents, list_price_cents)
                 select ins.id, x.pid, x.q, x.pr, x.c, x.lp from ins, unnest($6::int[],$7::int[],$8::int[],$9::int[],$13::int[]) as x(pid,q,pr,c,lp) returning product_id, qty),
-         upd as (update products p set stock = p.stock - li.qty from li where p.id = li.product_id returning p.id)
+         upd as (update products p set stock = p.stock - t.qty from (select product_id, sum(qty) qty from li group by product_id) t where p.id = t.product_id returning p.id)
          select id from ins`,
         [picked?.name ?? WALK_IN, priced.subtotalCents, priced.taxCents, priced.totalCents, input.paymentRef,
          priced.items.map((i) => i.productId), priced.items.map((i) => i.qty), priced.items.map((i) => i.unitPriceCents), priced.items.map((i) => i.unitCostCents),
@@ -525,6 +542,22 @@ function neonStore(url: string): Store {
       await ready;
       const r = await q(`update products set active=$2 where id=$1 returning id`, [id, active]);
       if (!r.length) throw new UserError("Product not found");
+    },
+    async importProducts(list) {
+      await ready;
+      if (!list.length) return { created: 0, updated: 0 };
+      const col = <K extends keyof (typeof list)[number]>(k: K) => list.map((p) => p[k]);
+      const [r] = await q<{ created: number; updated: number }>(
+        `with x as (select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::int[], $7::int[], $8::int[], $9::text[]) as t(sku, name, category, unit, cost, price, stock, min, supplier)),
+         up as (insert into products(sku, name, category, unit, cost_cents, price_cents, stock, min_stock, subcategory, supplier)
+                select sku, name, category, unit, cost, price, stock, min, '', supplier from x
+                on conflict (sku) do update set name = excluded.name, category = excluded.category, unit = excluded.unit, cost_cents = excluded.cost_cents,
+                  price_cents = excluded.price_cents, min_stock = excluded.min_stock, supplier = case when excluded.supplier <> '' then excluded.supplier else products.supplier end
+                returning id, stock, (xmax = 0) inserted),
+         a as (insert into stock_adjustments(product_id, delta, reason) select id, stock, 'Opening stock (imported)' from up where inserted and stock <> 0)
+         select count(*) filter (where inserted)::int created, count(*) filter (where not inserted)::int updated from up`,
+        [col("sku"), col("name"), col("category"), col("unit"), col("costCents"), col("priceCents"), col("stock"), col("minStock"), col("supplier")]);
+      return r;
     },
     async deleteProduct(id) {
       await ready;

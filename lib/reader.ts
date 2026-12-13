@@ -2,8 +2,9 @@ import "server-only";
 import { UserError } from "./store";
 import { EXPENSE_CATEGORIES } from "./types";
 
-export type ReadLine = { description: string; sku: string; qty: number; unit: string; unitCostCents: number };
-export type ReadInvoice = { supplier: string; invoiceNo: string; date: string; totalCents: number; lines: ReadLine[] };
+export type ReadLine = { description: string; sku: string; qty: number; unit: string; unitCostCents: number; free: boolean };
+/** Amounts are in the invoice's own currency (cents of it). `extraCents`: freight, pallets, tooling and other non-product charges. */
+export type ReadInvoice = { supplier: string; invoiceNo: string; date: string; currency: string; totalCents: number; extraCents: number; lines: ReadLine[] };
 
 const TYPES = ["application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif"];
 
@@ -16,10 +17,12 @@ const TOOL = {
       supplier: { type: "string", description: "Company that issued the invoice" },
       invoice_no: { type: "string" },
       date: { type: "string", description: "Invoice date as YYYY-MM-DD, or empty" },
-      total: { type: "number", description: "Invoice grand total in dollars" },
+      currency: { type: "string", description: "Currency of the prices as a 3-letter code, e.g. USD, CAD, EUR. Overseas manufacturers usually bill in USD." },
+      total: { type: "number", description: "Invoice grand total, in the invoice currency" },
+      extra_charges: { type: "number", description: "Sum of freight, shipping, pallet, mould/tooling and other charges that are not products, in the invoice currency (0 if none). Not deposits, balances or subtotals." },
       lines: {
         type: "array",
-        description: "Every product line. Skip freight, tax, deposit and subtotal lines.",
+        description: "Every product line, including free-of-charge (FOC) and sample products. Skip freight, pallet, mould fee, tax, deposit, balance and subtotal lines.",
         items: {
           type: "object",
           properties: {
@@ -27,7 +30,8 @@ const TOOL = {
             sku: { type: "string", description: "Item / product code as printed, or empty" },
             qty: { type: "number", description: "Quantity ordered or shipped" },
             unit: { type: "string", description: "Unit such as box, bag, pallet, sq ft, piece" },
-            unit_price: { type: "number", description: "Price per unit in dollars, before tax" },
+            unit_price: { type: "number", description: "Price per unit in the invoice currency, before tax" },
+            free: { type: "boolean", description: "True if the line is free of charge (FOC, no charge, sample, value for customs only)" },
           },
           required: ["description", "qty", "unit_price"],
         },
@@ -74,21 +78,24 @@ const isoDate = (d: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? String(
 /** Reads a supplier invoice (PDF or photo) with Claude and returns its lines. */
 export async function readInvoice(base64: string, mime: string): Promise<ReadInvoice> {
   const out = (await readWithClaude(base64, mime, TOOL,
-    "This is an invoice from a supplier to a tile store. Record the supplier, invoice number, date, total and every product line with its quantity and unit price.", 8000)) as
-    | { supplier?: string; invoice_no?: string; date?: string; total?: number; lines?: { description?: string; sku?: string; qty?: number; unit?: string; unit_price?: number }[] }
+    "This is an invoice or proforma invoice from a supplier or overseas manufacturer to a tile store in Canada. Record the supplier (the company that issued it, not the buyer), invoice or contract number, date, currency, total, freight and other non-product charges, and every product line with its quantity, unit and unit price. Mark free-of-charge lines.", 8000)) as
+    | { supplier?: string; invoice_no?: string; date?: string; currency?: string; total?: number; extra_charges?: number; lines?: { description?: string; sku?: string; qty?: number; unit?: string; unit_price?: number; free?: boolean }[] }
     | undefined;
   if (!out) throw new UserError("No invoice lines were found in that file.");
   return {
     supplier: String(out.supplier ?? "").slice(0, 120),
     invoiceNo: String(out.invoice_no ?? "").slice(0, 60),
     date: isoDate(out.date),
+    currency: /^[A-Za-z]{3}$/.test(String(out.currency ?? "")) ? String(out.currency).toUpperCase() : "CAD",
     totalCents: cents(out.total),
+    extraCents: cents(out.extra_charges),
     lines: (out.lines ?? []).slice(0, 200).map((l) => ({
       description: String(l.description ?? "").slice(0, 200),
       sku: String(l.sku ?? "").slice(0, 40),
       qty: Math.max(1, Math.round(Number(l.qty) || 1)),
       unit: String(l.unit ?? "").slice(0, 30),
       unitCostCents: cents(l.unit_price),
+      free: l.free === true,
     })),
   };
 }
