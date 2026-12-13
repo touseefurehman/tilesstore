@@ -2,7 +2,8 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { requireUser } from "@/lib/auth";
-import { dateShort, plural } from "@/lib/format";
+import { dateShort, money, plural } from "@/lib/format";
+import { roundCash } from "@/lib/settings";
 import { InvoiceSheet } from "@/components/InvoiceSheet";
 import { PAYMENT_METHODS, accountNo, isFree } from "@/lib/types";
 import { PrintButton } from "./PrintButton";
@@ -18,7 +19,9 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   if (!sale || (user.role === "cashier" && sale.cashier !== user.username)) notFound();
   const admin = user.role === "admin";
   const customer = sale.customerId ? await store.getCustomer(sale.customerId) : null;
-  const servedBy = !sale.cashier ? "" : sale.cashier === process.env.ADMIN_USERNAME ? sale.cashier : (await store.staffLogin(sale.cashier))?.name ?? sale.cashier;
+  const servedBy = !biz.invoiceShowServedBy || !sale.cashier ? "" : sale.cashier === process.env.ADMIN_USERNAME ? sale.cashier : (await store.staffLogin(sale.cashier))?.name ?? sale.cashier;
+  // Canada has no pennies: a cash payment is rounded to the nearest 5 cents (Settings → Checkout)
+  const cashRounded = biz.cashRounding && sale.paymentMethod === "cash" && !sale.accountId ? roundCash(sale.totalCents) : null;
   const saved = sale.items.reduce((a, i) => a + i.qty * (i.listPriceCents - i.unitPriceCents), 0);
   return (
     <>
@@ -43,7 +46,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         rows={sale.items.map((i) => {
           const p = products.find((x) => x.id === i.productId);
           return {
-            qty: i.qty, unit: p ? (i.qty === 1 ? p.unit : plural(p.unit)) : "", name: p?.name ?? "", sku: p?.sku ?? "",
+            qty: i.qty, unit: p ? (i.qty === 1 ? p.unit : plural(p.unit)) : "", name: p?.name ?? "", sku: biz.invoiceShowSku ? p?.sku ?? "" : "",
             listCents: i.listPriceCents, offCents: i.qty * (i.listPriceCents - i.unitPriceCents), free: isFree(i), amountCents: i.qty * i.unitPriceCents,
           };
         })}
@@ -52,6 +55,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         taxes={sale.taxes}
         totalLabel={sale.accountId ? "TOTAL ON ACCOUNT" : "TOTAL"}
         totalCents={sale.totalCents}
+        after={cashRounded !== null && cashRounded !== sale.totalCents ? [["CASH ROUNDING", `${cashRounded > sale.totalCents ? "+" : "−"}${money(Math.abs(cashRounded - sale.totalCents))}`], ["PAID IN CASH", money(cashRounded)]] : []}
       >
         {sale.discountBy && <p className="noprint mute" style={{ fontSize: 13, textAlign: "center" }}>Discount or free items approved by <b>{sale.discountBy}</b>.</p>}
       </InvoiceSheet>

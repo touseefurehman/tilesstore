@@ -1,6 +1,7 @@
 import "server-only";
-import { validDiscount } from "./discount";
-import { UserError } from "./store";
+import { discounted, validDiscount, type Discount } from "./discount";
+import type { Role } from "./session";
+import { getStore, UserError } from "./store";
 import { isPaymentMethod, type CheckoutInput } from "./types";
 
 /** Checks a cart sent by the browser. */
@@ -20,4 +21,21 @@ export function parseCheckout(raw: CheckoutInput): CheckoutInput {
     discountBy: String(raw.discountBy ?? "").trim().slice(0, 60),
     lines,
   };
+}
+
+/** Biggest % off a line gives, compared with the product's normal price. */
+export const percentOff = (priceCents: number, d?: Discount) => (!d || priceCents <= 0 ? 0 : ((priceCents - discounted(priceCents, d)) / priceCents) * 100);
+
+/** Settings → Checkout limits for cashiers. The admin has no limits. Throws a message the cashier can read. */
+export async function checkCashierLimits(input: CheckoutInput, role: Role) {
+  if (role !== "cashier") return;
+  const store = getStore();
+  const [settings, products] = await Promise.all([store.getSettings(), store.listProducts()]);
+  for (const l of input.lines) {
+    const p = products.find((x) => x.id === l.productId);
+    if (!p || l.qty < 1) continue;
+    if ((l.free ?? 0) > 0 && !settings.cashierCanGiveFree) throw new UserError(`Only the manager can give free items (${p.name}). Ask the admin to complete this sale.`);
+    if (percentOff(p.priceCents, l.discount) > settings.cashierMaxDiscount + 0.001)
+      throw new UserError(`The most a cashier can take off is ${settings.cashierMaxDiscount}% (${p.name}). Ask the admin for a bigger discount.`);
+  }
 }

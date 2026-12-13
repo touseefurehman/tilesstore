@@ -1,4 +1,5 @@
 import "server-only";
+import { recordSale } from "./activity";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { getStore } from "./store";
 import type { CardPayment } from "./types";
@@ -147,6 +148,7 @@ async function settle(c: CardPayment, p: Payment | undefined): Promise<CardResul
   try {
     const sale = await store.createSale({ ...c.input, paymentMethod: "card", paymentRef: ref }, { id: c.id, priced: c.priced });
     await store.setCard(c.id, "done", { saleId: sale.id });
+    await recordSale(sale);
     return { status: "done", saleId: sale.id };
   } catch (e) {
     console.error("card approved but sale not saved", c.id, e);

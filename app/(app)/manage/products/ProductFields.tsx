@@ -8,7 +8,7 @@ export const productLists = (products: Product[]) => {
   return { categories: u((p) => p.category), subcategories: u((p) => p.subcategory), suppliers: u((p) => p.supplier) };
 };
 
-export function ProductFields({ p, lists, withStock }: { p?: Product; lists: ReturnType<typeof productLists>; withStock?: boolean }) {
+export function ProductFields({ p, lists, withStock, defaultMinStock = 0 }: { p?: Product; lists: ReturnType<typeof productLists>; withStock?: boolean; defaultMinStock?: number }) {
   const { categories, subcategories, suppliers } = lists;
   const d = (c: number | undefined) => (c === undefined ? "" : (c / 100).toFixed(2));
   return (
@@ -47,7 +47,7 @@ export function ProductFields({ p, lists, withStock }: { p?: Product; lists: Ret
         <div><label>Selling price per unit ($)</label><input name="price" required inputMode="decimal" pattern="\$?[0-9,]+(\.[0-9]{1,2})?" defaultValue={d(p?.priceCents)} /></div>
       </div>
       <div className="grid g2" style={{ marginTop: 10 }}>
-        <div><label>Minimum stock (low-stock alert)</label><input name="minStock" type="number" min={0} step={1} required defaultValue={p?.minStock ?? 0} /></div>
+        <div><label>Minimum stock (low-stock alert)</label><input name="minStock" type="number" min={0} step={1} required defaultValue={p?.minStock ?? defaultMinStock} /></div>
         {withStock && <div><label>Opening stock</label><input name="stock" type="number" min={0} step={1} required defaultValue={0} /></div>}
       </div>
     </>

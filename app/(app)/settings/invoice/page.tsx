@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export default async function Page() {
   await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const s = await getStore().getSettings();
-  const biz = { businessName: s.businessName, address: s.address, phone: s.phone, email: s.email, taxNumber: s.taxNumber, returnPolicy: s.returnPolicy, invoiceNote: s.invoiceNote };
+  const biz = { businessName: s.businessName, legalName: s.legalName, website: s.website, address: s.address, phone: s.phone, email: s.email, taxNumber: s.taxNumber, returnPolicy: s.returnPolicy, invoiceNote: s.invoiceNote };
   return (
     <>
       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>

@@ -1,5 +1,5 @@
 import type { Forecast } from "./analytics";
-import type { Customer, Expense, Product, Sale } from "./types";
+import type { Activity, Customer, Expense, Product, Sale } from "./types";
 
 /** URL search parameters, flattened to one value each. */
 export type Params = Record<string, string>;
@@ -128,4 +128,14 @@ export function paginate<T>(list: T[], p: Params) {
   const pages = Math.max(1, Math.ceil(list.length / PAGE));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(p.page)) || 1));
   return { page, pages, rows: list.slice((page - 1) * PAGE, page * PAGE) };
+}
+
+/** Activity log filters: search, type (kind), person (who), date range, and newest/oldest. */
+export function filterActivity(list: Activity[], p: Params): Activity[] {
+  const [from, to] = dateRange(p);
+  const out = list.filter((a) => {
+    const t = +new Date(a.at);
+    return t >= from && t < to && (!p.kind || a.kind === p.kind) && (!p.who || a.actor === p.who) && has(p.q, a.action, a.detail, a.actor);
+  });
+  return p.sort === "old" ? out.reverse() : out;
 }

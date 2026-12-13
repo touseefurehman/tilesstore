@@ -16,7 +16,7 @@ export default async function Page() {
       <p><Link href="/manage/products" style={{ color: "var(--mute)" }}>← All products</Link></p>
       <h1>Supplier invoices</h1>
       <p className="sub">Upload the PDF invoice a supplier sent you. Each line is matched to your products — pick the right one or add it as new — then the stock and the purchase are recorded together.</p>
-      <Importer products={products} lists={productLists(products)} buyer={settings.businessName} />
+      <Importer products={products} lists={productLists(products)} buyer={settings.businessName} currency={settings.supplierCurrency} rate={settings.supplierRate} />
     </>
   );
 }

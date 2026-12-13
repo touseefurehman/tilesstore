@@ -3,14 +3,16 @@ import { revalidatePath } from "next/cache";
 import { cleanTheme } from "@/lib/invoiceTheme";
 import { redirect } from "next/navigation";
 import { bestSellers, type BestSeller } from "@/lib/analytics";
-import { parseCheckout } from "@/lib/checkout";
+import { checkCashierLimits, parseCheckout } from "@/lib/checkout";
+import { record, recordSale } from "@/lib/activity";
+import { money } from "@/lib/format";
 import { CloverError, disconnect, pingMachine } from "@/lib/clover";
 import { requireAdmin, requireUser, type User } from "@/lib/auth";
 import { hashPassword } from "@/lib/password";
 import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
-import { validTimezone } from "@/lib/settings";
-import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
+import { SUPPLIER_CURRENCIES, validTimezone, type Settings } from "@/lib/settings";
+import { WALK_IN, accountNo, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -67,9 +69,12 @@ const refresh = () => revalidatePath("/", "layout");
 export async function checkout(input: CheckoutInput): Promise<{ id?: number; error?: string }> {
   let saleId = 0;
   const r = await guarded(async (user) => {
-    const sale = await getStore().createSale({ ...parseCheckout(input), cashier: user.username });
+    const parsed = parseCheckout(input);
+    await checkCashierLimits(parsed, user.role);
+    const sale = await getStore().createSale({ ...parsed, cashier: user.username });
     saleId = sale.id;
     refresh();
+    await recordSale(sale);
   }, true);
   return r.error ? { error: r.error } : { id: saleId };
 }
@@ -86,6 +91,7 @@ export async function saveExpense(input: ExpenseInput) {
     description: String(input.description).slice(0, 500),
   });
   refresh();
+  await record("expense", "Expense added", `${String(input.vendor).slice(0, 80)} · ${money(input.amountCents)}${input.kind === "inventory" ? " · inventory" : ""}`, "/expenses");
 }
 
 /* ------------------------------ product management ------------------------------ */
@@ -111,6 +117,7 @@ export async function createProduct(_: FormState, f: FormData): Promise<FormStat
     const p = await getStore().createProduct({ ...productInput(f), stock: int(f, "stock", "Opening stock", 0) });
     newId = p.id;
     refresh();
+    await record("product", "Product added", `${p.name} (${p.sku}) · ${p.category} · ${money(p.priceCents)} · opening stock ${p.stock}`, `/manage/products/${p.id}`);
   });
   if (r.error) return r;
   redirect(`/manage/products/${newId}?saved=1`);
@@ -118,8 +125,13 @@ export async function createProduct(_: FormState, f: FormData): Promise<FormStat
 
 export async function updateProduct(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
-    await getStore().updateProduct(id(f.get("id")), productInput(f));
+    const pid = id(f.get("id")), input = productInput(f);
+    const before = (await getStore().listProducts()).find((x) => x.id === pid);
+    await getStore().updateProduct(pid, input);
     refresh();
+    const changes = before ? ([["name", before.name, input.name], ["SKU", before.sku, input.sku], ["category", before.category, input.category], ["price", money(before.priceCents), money(input.priceCents)], ["cost", money(before.costCents), money(input.costCents)], ["low-stock alert", before.minStock, input.minStock]] as const)
+      .filter(([, a, b]) => a !== b).map(([k, a, b]) => `${k} ${a} → ${b}`) : [];
+    await record("product", "Product edited", `${input.name}${changes.length ? ` · ${changes.join(", ")}` : ""}`, `/manage/products/${pid}`);
     return { ok: "Saved." };
   });
 }
@@ -130,15 +142,13 @@ export async function adjustStock(_: FormState, f: FormData): Promise<FormState>
     const qty = int(f, "qty", "Quantity", 0);
     const reason = str(f, "reason", "Reason", 200);
     const pid = id(f.get("id"));
-    let delta: number;
-    if (mode === "set") {
-      const p = (await getStore().listProducts()).find((x) => x.id === pid);
-      if (!p) throw new Invalid("Product not found.");
-      delta = qty - p.stock;
-    } else delta = mode === "remove" ? -qty : qty;
+    const p = (await getStore().listProducts()).find((x) => x.id === pid);
+    if (!p) throw new Invalid("Product not found.");
+    const delta = mode === "set" ? qty - p.stock : mode === "remove" ? -qty : qty;
     if (delta === 0) return { ok: "No change." };
     await getStore().adjustStock(pid, delta, reason);
     refresh();
+    await record("stock", "Stock adjusted", `${p.name}: ${delta > 0 ? "+" : ""}${delta} (${p.stock} → ${p.stock + delta}) · ${reason}`, `/manage/products/${pid}`);
     return { ok: `Stock ${delta > 0 ? "increased" : "reduced"} by ${Math.abs(delta)}.` };
   });
 }
@@ -146,16 +156,22 @@ export async function adjustStock(_: FormState, f: FormData): Promise<FormState>
 export async function setProductActive(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
     const active = f.get("active") === "1";
-    await getStore().setProductActive(id(f.get("id")), active);
+    const pid = id(f.get("id"));
+    await getStore().setProductActive(pid, active);
     refresh();
+    const p = (await getStore().listProducts()).find((x) => x.id === pid);
+    await record("product", active ? "Product restored" : "Product archived", p ? `${p.name} (${p.sku})` : `#${pid}`, `/manage/products/${pid}`);
     return { ok: active ? "Product restored." : "Product archived. It no longer appears in POS or ordering." };
   });
 }
 
 export async function deleteProduct(_: FormState, f: FormData): Promise<FormState> {
   const r = await guarded(async () => {
-    await getStore().deleteProduct(id(f.get("id")));
+    const pid = id(f.get("id"));
+    const p = (await getStore().listProducts()).find((x) => x.id === pid);
+    await getStore().deleteProduct(pid);
     refresh();
+    await record("product", "Product deleted", p ? `${p.name} (${p.sku})` : `#${pid}`);
   });
   if (r.error) return r;
   redirect("/manage/products?deleted=1");
@@ -181,6 +197,7 @@ export async function importProducts(list: ImportProduct[]): Promise<FormState> 
     });
     const { created, updated } = await getStore().importProducts(clean);
     refresh();
+    await record("product", "Product list imported", `${created} new, ${updated} updated`, "/manage/products");
     return { ok: `Imported: ${created} new product${created === 1 ? "" : "s"}${updated ? `, ${updated} existing one${updated === 1 ? "" : "s"} updated` : ""}.` };
   });
 }
@@ -196,14 +213,18 @@ export async function updateExpense(_: FormState, f: FormData): Promise<FormStat
       amountCents: dollars(f, "amount", "Amount"),
     });
     refresh();
+    await record("expense", "Expense edited", `${String(f.get("vendor") ?? "")} · $${String(f.get("amount") ?? "")}`, `/expenses/${f.get("id")}`);
     return { ok: "Saved." };
   });
 }
 
 export async function deleteExpense(_: FormState, f: FormData): Promise<FormState> {
   const r = await guarded(async () => {
-    await getStore().deleteExpense(id(f.get("id")));
+    const eid = id(f.get("id"));
+    const e = (await getStore().listExpenses()).find((x) => x.id === eid);
+    await getStore().deleteExpense(eid);
     refresh();
+    await record("expense", "Expense deleted", e ? `${e.vendor} · ${money(e.amountCents)} · ${e.date}` : `#${eid}`);
   });
   if (r.error) return r;
   redirect("/expenses?deleted=1");
@@ -219,8 +240,10 @@ function customerInput(f: FormData): CustomerInput {
 export async function createCustomer(_: FormState, f: FormData): Promise<FormState> {
   let newId = 0;
   const r = await guarded(async () => {
-    newId = (await getStore().createCustomer(customerInput(f))).id;
+    const c = await getStore().createCustomer(customerInput(f));
+    newId = c.id;
     refresh();
+    await record("customer", "Customer added", c.name, `/customers/${c.id}`);
   });
   if (r.error) return r;
   redirect(`/customers/${newId}?saved=1`);
@@ -228,16 +251,21 @@ export async function createCustomer(_: FormState, f: FormData): Promise<FormSta
 
 export async function updateCustomer(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
-    await getStore().updateCustomer(id(f.get("id")), customerInput(f));
+    const cid = id(f.get("id")), c = customerInput(f);
+    await getStore().updateCustomer(cid, c);
     refresh();
+    await record("customer", "Customer edited", c.name, `/customers/${cid}`);
     return { ok: "Saved." };
   });
 }
 
 export async function deleteCustomer(_: FormState, f: FormData): Promise<FormState> {
   const r = await guarded(async () => {
-    await getStore().deleteCustomer(id(f.get("id")));
+    const cid = id(f.get("id"));
+    const c = await getStore().getCustomer(cid);
+    await getStore().deleteCustomer(cid);
     refresh();
+    await record("customer", "Customer deleted", c?.name ?? `#${cid}`);
   });
   if (r.error) return r;
   redirect("/customers?deleted=1");
@@ -248,8 +276,10 @@ export async function closeAccount(_: FormState, f: FormData): Promise<FormState
   return guarded(async () => {
     if (f.get("paid") !== "1") throw new Invalid("Tick the box to confirm the payment was received.");
     const method = str(f, "method", "Payment method", 40);
-    await getStore().closeAccount(id(f.get("id")), method, optStr(f, "ref", 100));
+    const aid = id(f.get("id"));
+    await getStore().closeAccount(aid, method, optStr(f, "ref", 100));
     refresh();
+    await record("account", "Account invoice paid", `${accountNo(aid)} · ${method}`, `/accounts/${aid}`);
     return { ok: "Marked as paid. The customer's next sale on account starts a new invoice." };
   });
 }
@@ -308,6 +338,7 @@ export async function savePurchase(input: { supplier: string; date: string; invo
       });
     }
     refresh();
+    await record("purchase", "Supplier invoice saved", `${supplier}${ref ? ` ${ref}` : ""} · ${lines.length} line${lines.length === 1 ? "" : "s"}, ${lines.reduce((a, l) => a + l.qty, 0)} units${added ? ` · ${added} new product${added === 1 ? "" : "s"}` : ""}${input.note ? ` · ${input.note}` : ""}`, "/expenses");
     return { ok: `Saved ${lines.length} line${lines.length === 1 ? "" : "s"}${added ? `, including ${added} new product${added === 1 ? "" : "s"}` : ""}. Stock is updated.` };
   });
 }
@@ -325,20 +356,23 @@ export async function uploadDocs(_: FormState, f: FormData): Promise<FormState> 
     for (const file of files)
       await getStore().addDoc({ folderId: folder, name: file.name.slice(0, 200), mime: file.type || "application/octet-stream", size: file.size, note }, Buffer.from(await file.arrayBuffer()).toString("base64"));
     refresh();
+    await record("document", "Files uploaded", files.map((x) => x.name).join(", "), "/documents");
     return { ok: `Uploaded ${files.length} file${files.length === 1 ? "" : "s"}.` };
   });
 }
 
 export async function createFolder(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
-    await getStore().createFolder(str(f, "name", "Folder name", 80), folderId(f.get("parent")));
+    const name = str(f, "name", "Folder name", 80);
+    await getStore().createFolder(name, folderId(f.get("parent")));
     refresh();
+    await record("document", "Folder created", name, "/documents");
     return { ok: "Folder created." };
   });
 }
 
 export async function deleteFolder(_: FormState, f: FormData): Promise<FormState> {
-  const r = await guarded(async () => { await getStore().deleteFolder(id(f.get("id"))); refresh(); });
+  const r = await guarded(async () => { await getStore().deleteFolder(id(f.get("id"))); refresh(); await record("document", "Folder deleted", `#${f.get("id")}`); });
   if (r.error) return r;
   const parent = String(f.get("parent") ?? "");
   redirect(parent ? `/documents?folder=${parent}` : "/documents");
@@ -348,6 +382,7 @@ export async function moveDoc(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
     await getStore().moveDoc(id(f.get("id")), folderId(f.get("folder")));
     refresh();
+    await record("document", "File moved", `#${f.get("id")}`, "/documents");
     return { ok: "Moved." };
   });
 }
@@ -356,6 +391,7 @@ export async function deleteDoc(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
     await getStore().deleteDoc(id(f.get("id")));
     refresh();
+    await record("document", "File deleted", `#${f.get("id")}`);
     return { ok: "Deleted." };
   });
 }
@@ -383,8 +419,10 @@ export async function createStaff(_: FormState, f: FormData): Promise<FormState>
     const username = str(f, "username", "User ID", 30).toLowerCase();
     if (!/^[a-z0-9._-]{3,30}$/.test(username)) throw new Invalid("The user ID can use letters, numbers, dots, dashes and underscores (3 to 30).");
     if (username === process.env.ADMIN_USERNAME?.toLowerCase()) throw new Invalid("That user ID is the admin's.");
-    await getStore().createStaff({ username, name: str(f, "name", "Name", 60), passwordHash: await hashPassword(newPassword(f)) });
+    const name = str(f, "name", "Name", 60);
+    await getStore().createStaff({ username, name, passwordHash: await hashPassword(newPassword(f)) });
     refresh();
+    await record("staff", "Cashier account created", `${name} (${username})`, "/staff");
     return { ok: `Account created. ${username} can sign in now.` };
   });
 }
@@ -392,48 +430,108 @@ export async function createStaff(_: FormState, f: FormData): Promise<FormState>
 export async function updateStaff(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
     const active = f.get("active") === "1";
-    await getStore().updateStaff(id(f.get("id")), { name: str(f, "name", "Name", 60), active });
+    const name = str(f, "name", "Name", 60);
+    await getStore().updateStaff(id(f.get("id")), { name, active });
     refresh();
+    await record("staff", "Cashier account updated", `${name} · ${active ? "on" : "turned off"}`, "/staff");
     return { ok: active ? "Saved." : "Saved. The account is turned off and signed out everywhere." };
   });
 }
 
 export async function resetStaffPassword(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
-    await getStore().setStaffPassword(id(f.get("id")), await hashPassword(newPassword(f)));
+    const sid = id(f.get("id"));
+    await getStore().setStaffPassword(sid, await hashPassword(newPassword(f)));
     refresh();
+    const m = (await getStore().listStaff()).find((x) => x.id === sid);
+    await record("staff", "Cashier password reset", m ? `${m.name} (${m.username})` : `#${sid}`, "/staff");
     return { ok: "Password changed. They are signed out and must use the new one." };
   });
 }
 
 export async function deleteStaff(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
-    await getStore().deleteStaff(id(f.get("id")));
+    const sid = id(f.get("id"));
+    const m = (await getStore().listStaff()).find((x) => x.id === sid);
+    await getStore().deleteStaff(sid);
     refresh();
+    await record("staff", "Cashier account deleted", m ? `${m.name} (${m.username})` : `#${sid}`, "/staff");
     return { ok: "Account deleted. Their past sales keep their name." };
   });
 }
 
 /* ------------------------------- settings ------------------------------- */
+const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
+  businessName: "business name", legalName: "legal name", address: "address", phone: "phone", email: "email", website: "website",
+  province: "province", taxes: "taxes", taxNumber: "GST/HST number", timezone: "time zone",
+  invoiceNote: "invoice message", returnPolicy: "return policy", invoiceShowSku: "show SKUs", invoiceShowServedBy: "show served by",
+  cashRounding: "cash rounding", cashierMaxDiscount: "cashier discount limit", cashierCanGiveFree: "cashiers can give free items",
+  defaultMinStock: "default low-stock alert", supplierCurrency: "supplier currency", supplierRate: "exchange rate", sessionHours: "auto sign-out",
+};
+const SECTION_NAMES: Record<string, string> = { business: "Business profile", tax: "Taxes & region", invoices: "Invoices & receipts", checkout: "Checkout", inventory: "Inventory & suppliers", security: "Security" };
+const show = (v: unknown) => (typeof v === "boolean" ? (v ? "on" : "off") : Array.isArray(v) ? v.map((t: { name: string; pct: number }) => `${t.name} ${t.pct}%`).join(" + ") || "none" : String(v ?? "") || "blank");
+
+/** Saves one section of the Settings page (the form's hidden `section` field says which). */
 export async function saveSettings(_: FormState, f: FormData): Promise<FormState> {
   return guarded(async () => {
-    const taxes = [0, 1].flatMap((i) => {
-      const name = optStr(f, `taxName${i}`, 20), pct = optStr(f, `taxPct${i}`, 10);
-      if (!name && !Number(pct)) return [];
-      if (!name || !pct || !(Number(pct) >= 0 && Number(pct) <= 30)) throw new Invalid("Give each tax a name and a rate between 0 and 30 percent.");
-      return [{ name, pct: Number(pct) }];
-    });
-    if (taxes.length === 2 && taxes[0].name === taxes[1].name) throw new Invalid("The two taxes need different names.");
-    const province = str(f, "province", "Province", 2);
-    if (!Object.hasOwn(PROVINCES, province)) throw new Invalid("Choose a province.");
-    const timezone = str(f, "timezone", "Time zone", 80);
-    if (!validTimezone(timezone)) throw new Invalid("Choose a time zone from the list.");
-    await getStore().saveSettings({
-      businessName: str(f, "businessName", "Business name", 120), address: optStr(f, "address"), phone: optStr(f, "phone", 40),
-      email: optStr(f, "email", 200), invoiceNote: optStr(f, "invoiceNote"), returnPolicy: optStr(f, "returnPolicy", 1500), taxNumber: optStr(f, "taxNumber", 120), province, taxes, timezone,
-    });
+    const section = String(f.get("section") ?? "");
+    const on = (k: string) => f.get(k) === "1";
+    let patch: Partial<Settings>;
+    if (section === "business") {
+      const website = optStr(f, "website", 200);
+      if (website && !/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(website)) throw new Invalid("Enter the website like emirtile.ca");
+      patch = { businessName: str(f, "businessName", "Business name", 120), legalName: optStr(f, "legalName", 160), address: optStr(f, "address"), phone: optStr(f, "phone", 40), email: optStr(f, "email", 200), website };
+    } else if (section === "tax") {
+      const taxes = [0, 1].flatMap((i) => {
+        const name = optStr(f, `taxName${i}`, 20), pct = optStr(f, `taxPct${i}`, 10);
+        if (!name && !Number(pct)) return [];
+        if (!name || !pct || !(Number(pct) >= 0 && Number(pct) <= 30)) throw new Invalid("Give each tax a name and a rate between 0 and 30 percent.");
+        return [{ name, pct: Number(pct) }];
+      });
+      if (taxes.length === 2 && taxes[0].name === taxes[1].name) throw new Invalid("The two taxes need different names.");
+      const province = str(f, "province", "Province", 2);
+      if (!Object.hasOwn(PROVINCES, province)) throw new Invalid("Choose a province.");
+      const timezone = str(f, "timezone", "Time zone", 80);
+      if (!validTimezone(timezone)) throw new Invalid("Choose a time zone from the list.");
+      patch = { province, taxes, timezone, taxNumber: optStr(f, "taxNumber", 120) };
+    } else if (section === "invoices") {
+      patch = { invoiceNote: optStr(f, "invoiceNote"), returnPolicy: optStr(f, "returnPolicy", 1500), invoiceShowSku: on("invoiceShowSku"), invoiceShowServedBy: on("invoiceShowServedBy") };
+    } else if (section === "checkout") {
+      patch = { cashRounding: on("cashRounding"), cashierMaxDiscount: int(f, "cashierMaxDiscount", "Cashier discount limit", 0, 100), cashierCanGiveFree: on("cashierCanGiveFree") };
+    } else if (section === "inventory") {
+      const supplierCurrency = str(f, "supplierCurrency", "Currency", 3);
+      if (!SUPPLIER_CURRENCIES.includes(supplierCurrency)) throw new Invalid("Choose a currency.");
+      const rate = optStr(f, "supplierRate", 12);
+      if (rate && !(Number(rate) > 0 && Number(rate) < 1000)) throw new Invalid("The exchange rate must be a number like 1.38.");
+      patch = { defaultMinStock: int(f, "defaultMinStock", "Default low-stock alert", 0), supplierCurrency, supplierRate: supplierCurrency === "CAD" ? "" : rate };
+    } else if (section === "security") {
+      patch = { sessionHours: int(f, "sessionHours", "Auto sign-out", 1, 72) };
+    } else throw new Invalid("Unknown settings section.");
+    const store = getStore();
+    const before = await store.getSettings();
+    await store.saveSettings(patch);
     refresh();
-    return { ok: "Settings saved." };
+    const changed = (Object.keys(patch) as (keyof Settings)[]).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(patch[k]));
+    if (changed.length) {
+      const detail = changed.map((k) => k === "returnPolicy" || k === "address" ? SETTING_LABELS[k] : `${SETTING_LABELS[k] ?? k}: ${show(before[k])} → ${show(patch[k])}`).join("; ");
+      await record("settings", `${SECTION_NAMES[section]} changed`, detail, `/settings#${section}`);
+    }
+    return { ok: changed.length ? `${SECTION_NAMES[section]} saved.` : "No changes to save." };
+  });
+}
+
+/** Renames a category, or merges it into another, by moving all its products. */
+export async function renameCategory(_: FormState, f: FormData): Promise<FormState> {
+  return guarded(async () => {
+    const from = str(f, "from", "Category", 80);
+    const to = str(f, "to", "New name", 80).replace(/\s+/g, " ");
+    if (from === to) return { ok: "No change." };
+    const existing = new Set((await getStore().listProducts()).map((p) => p.category));
+    const n = await getStore().renameCategory(from, to);
+    refresh();
+    const merged = existing.has(to);
+    await record("product", merged ? "Categories merged" : "Category renamed", `${from} → ${to} (${n} product${n === 1 ? "" : "s"})`, "/settings#categories");
+    return { ok: merged ? `Moved ${n} product${n === 1 ? "" : "s"} from ${from} into ${to}. ${from} is gone from the sales page.` : `Renamed to ${to}. The sales page shows the new name.` };
   });
 }
 
@@ -441,6 +539,7 @@ export async function saveInvoiceTheme(input: unknown): Promise<FormState> {
   return guarded(async () => {
     await getStore().saveSettings({ invoiceTheme: cleanTheme(input) });
     refresh();
+    await record("settings", "Invoice colours changed", "", "/settings/invoice");
     return { ok: "Invoice colours saved." };
   });
 }
@@ -450,6 +549,7 @@ export async function startFresh(_: FormState, f: FormData): Promise<FormState> 
     if (String(f.get("confirm") ?? "").trim() !== "DELETE") throw new Invalid("Type DELETE in capitals to confirm.");
     await getStore().startFresh(f.get("products") === "1");
     refresh();
+    await record("data", "Sample data cleared", f.get("products") === "1" ? "including all products" : "products kept");
     return { ok: "Sample data cleared." };
   });
 }
@@ -458,6 +558,7 @@ export async function keepData(): Promise<FormState> {
   return guarded(async () => {
     await getStore().saveSettings({ live: true });
     refresh();
+    await record("data", "Kept current data", "sample-data tool removed");
   });
 }
 
@@ -468,11 +569,12 @@ export async function saveMachine(_: FormState, f: FormData): Promise<FormState>
     if (!/^[A-Z0-9]{6,40}$/.test(cloverDevice)) throw new Invalid("The serial number has only letters and numbers.");
     await getStore().saveSettings({ cloverDevice });
     refresh();
+    await record("settings", "Card machine set", cloverDevice, "/settings#card");
     try { await pingMachine(); } catch (e) { if (e instanceof CloverError) throw new Invalid(`Saved, but: ${e.message}`); throw e; }
     return { ok: "Saved. The card machine is answering." };
   });
 }
 
 export async function disconnectClover(): Promise<FormState> {
-  return guarded(async () => { await disconnect(); refresh(); });
+  return guarded(async () => { await disconnect(); refresh(); await record("settings", "Card machine disconnected", "", "/settings#card"); });
 }

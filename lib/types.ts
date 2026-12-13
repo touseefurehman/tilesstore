@@ -75,6 +75,11 @@ export type Sale = {
 export type Staff = { id: number; username: string; name: string; active: boolean; version: number; createdAt: string };
 export type StaffLogin = Staff & { passwordHash: string };
 
+/** One line of the activity log: who did what, and when. */
+export type ActivityKind = "sale" | "product" | "stock" | "purchase" | "expense" | "customer" | "account" | "document" | "staff" | "settings" | "security" | "data";
+export type Activity = { id: number; at: string; actor: string; role: string; kind: ActivityKind; action: string; detail: string; link: string; ip: string };
+export type ActivityInput = Omit<Activity, "id" | "at">;
+
 /** An open-account invoice: sales on account compile here until the customer pays. */
 export type Account = {
   id: number;

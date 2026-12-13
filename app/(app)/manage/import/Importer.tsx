@@ -23,7 +23,8 @@ type Head = { supplier: string; invoiceNo: string; date: string; totalCents: num
 
 const today = () => new Date().toLocaleDateString("en-CA");
 const toCents = (s: string) => { const n = Number(String(s).replace(/[$,\s]/g, "")); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : NaN; };
-const blankHead = (): Head => ({ supplier: "", invoiceNo: "", date: today(), totalCents: 0, currency: "CAD", rate: "1", extra: "", spread: true });
+/** A fresh header in the currency picked in Settings → Inventory & suppliers. */
+const blankHead = (currency = "CAD", rate = ""): Head => ({ supplier: "", invoiceNo: "", date: today(), totalCents: 0, currency, rate: currency === "CAD" ? "1" : rate, extra: "", spread: true });
 const fx = (cents: number, cur: string) => `${cur === "CAD" ? "" : `${cur} `}${(cents / 100).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** What each kept line really costs in CAD: converted, with freight and fees shared out by line value if asked. */
@@ -39,17 +40,18 @@ function landed(rows: Row[], head: Head) {
   });
 }
 
-export function Importer({ products, lists, buyer }: { products: Product[]; lists: { categories: string[]; subcategories: string[]; suppliers: string[] }; buyer: string }) {
+export function Importer({ products, lists, buyer, currency = "CAD", rate = "" }: { products: Product[]; lists: { categories: string[]; subcategories: string[]; suppliers: string[] }; buyer: string; currency?: string; rate?: string }) {
+  const fresh = () => blankHead(currency, rate);
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
-  const [head, setHead] = useState<Head>(blankHead);
+  const [head, setHead] = useState<Head>(fresh);
   const [rows, setRows] = useState<Row[]>([]);
   const [search, setSearch] = useState<Record<number, string>>({});
 
   function load(data: ReadInvoice) {
-    setHead({ ...blankHead(), supplier: data.supplier, invoiceNo: data.invoiceNo, date: data.date || today(), totalCents: data.totalCents, currency: data.currency, rate: data.currency === "CAD" ? "1" : "", extra: data.extraCents ? (data.extraCents / 100).toFixed(2) : "" });
+    setHead({ ...fresh(), supplier: data.supplier, invoiceNo: data.invoiceNo, date: data.date || today(), totalCents: data.totalCents, currency: data.currency, rate: data.currency === "CAD" ? "1" : data.currency === currency ? rate : "", extra: data.extraCents ? (data.extraCents / 100).toFixed(2) : "" });
     setRows(data.lines.map((l) => {
       const best = closest(products, l.description, l.sku, 1)[0];
       return {
@@ -110,7 +112,7 @@ export function Importer({ products, lists, buyer }: { products: Product[]; list
       const note = foreign ? `${head.currency} at ${head.rate}` : "";
       const res = await savePurchase({ supplier: head.supplier, invoiceNo: head.invoiceNo, date: head.date, note, lines });
       if (res.error) setErr(res.error);
-      else { setOk(res.ok ?? "Saved."); setRows([]); setHead(blankHead()); router.refresh(); }
+      else { setOk(res.ok ?? "Saved."); setRows([]); setHead(fresh()); router.refresh(); }
     } catch { setErr("No reply from the server. Check Expenses before trying again, in case it was saved."); }
     setBusy(false);
   }
@@ -136,7 +138,7 @@ export function Importer({ products, lists, buyer }: { products: Product[]; list
               <div><label>Date</label><input type="date" value={head.date} onChange={(e) => setHead({ ...head, date: e.target.value })} /></div>
             </div>
             <div className="grid g3" style={{ marginTop: 10 }}>
-              <div><label>Prices are in</label><select value={head.currency} onChange={(e) => setHead({ ...head, currency: e.target.value, rate: e.target.value === "CAD" ? "1" : "" })}>{[...new Set(["CAD", "USD", "EUR", "CNY", head.currency])].map((c) => <option key={c} value={c}>{c}</option>)}</select></div>
+              <div><label>Prices are in</label><select value={head.currency} onChange={(e) => setHead({ ...head, currency: e.target.value, rate: e.target.value === "CAD" ? "1" : e.target.value === currency ? rate : "" })}>{[...new Set(["CAD", "USD", "EUR", "CNY", head.currency])].map((c) => <option key={c} value={c}>{c}</option>)}</select></div>
               {foreign && <div><label>1 {head.currency} = how many CAD</label><input inputMode="decimal" placeholder="e.g. 1.38 (from your bank)" value={head.rate} onChange={(e) => setHead({ ...head, rate: e.target.value })} /></div>}
               <div><label>Freight, pallets &amp; fees ({head.currency})</label><input inputMode="decimal" placeholder="0.00" value={head.extra} onChange={(e) => setHead({ ...head, extra: e.target.value })} /></div>
             </div>

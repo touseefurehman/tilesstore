@@ -2,7 +2,7 @@ import "server-only";
 import { neon } from "@neondatabase/serverless";
 import { discounted } from "./discount";
 import { buildCustomers, buildSeed } from "./seed";
-import type { Staff, StaffLogin, Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
+import type { Activity, ActivityInput, Staff, StaffLogin, Account, CardPayment, CardStatus, Priced, CheckoutInput, Customer, CustomerInput, DocFile, DocFolder, Expense, ExpenseInput, ExpenseUpdate, Product, ProductInput, Sale, StockAdjustment } from "./types";
 import { WALK_IN } from "./types";
 import { taxLines, type Tax } from "./tax";
 import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
@@ -52,6 +52,12 @@ export interface Store {
   adjustStock(id: number, delta: number, reason: string): Promise<void>;
   listAdjustments(productId: number): Promise<StockAdjustment[]>;
   updateExpense(id: number, input: ExpenseUpdate): Promise<void>;
+  /** Moves every product in one category to another (renames or merges it). Returns how many moved. */
+  renameCategory(from: string, to: string): Promise<number>;
+  // activity log
+  logActivity(input: ActivityInput): Promise<void>;
+  /** Newest first, at most `limit` lines. */
+  listActivity(limit?: number): Promise<Activity[]>;
   // staff (cashier accounts)
   listStaff(): Promise<Staff[]>;
   /** Looks a cashier up by username, ignoring case, with the password hash, for signing in. */
@@ -135,11 +141,12 @@ function priceLines(input: CheckoutInput, products: Product[], taxSetting: Tax[]
 
 /* ----------------------- LOCAL DEVELOPMENT (memory) ------------------------------ */
 function memoryStore(): Store {
-  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string>; __accounts?: Account[]; __folders?: DocFolder[]; __docs?: (DocFile & { base64: string })[]; __staff?: StaffLogin[] };
+  const g = globalThis as unknown as { __tiles?: ReturnType<typeof buildSeed>; __adj?: StockAdjustment[]; __customers?: Customer[]; __settings?: Settings; __cards?: Map<string, CardPayment>; __saleOf?: Map<string, number>; __kv?: Map<string, string>; __accounts?: Account[]; __folders?: DocFolder[]; __docs?: (DocFile & { base64: string })[]; __staff?: StaffLogin[]; __activity?: Activity[] };
   const accounts = (g.__accounts ??= []), folders = (g.__folders ??= []), docs = (g.__docs ??= []), staff = (g.__staff ??= []);
   const member = (id: number) => { const m = staff.find((x) => x.id === id); if (!m) throw new UserError("Staff member not found"); return m; };
   const publicStaff = ({ passwordHash: _, ...m }: StaffLogin): Staff => ({ ...m });
-  const nextId = (list: { id: number }[]) => Math.max(0, ...list.map((x) => x.id)) + 1;
+  const nextId = (list: { id: number }[]) => list.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+  const activity = (g.__activity ??= []);
   const db = (g.__tiles ??= buildSeed());
   const adj = (g.__adj ??= []);
   const customers = (g.__customers ??= buildCustomers(db.sales));
@@ -293,6 +300,13 @@ function memoryStore(): Store {
     async updateStaff(id, input) { const m = member(id); if (m.active !== input.active) m.version++; Object.assign(m, input); },
     async setStaffPassword(id, passwordHash) { const m = member(id); m.passwordHash = passwordHash; m.version++; },
     async deleteStaff(id) { member(id); staff.splice(staff.findIndex((x) => x.id === id), 1); },
+    async renameCategory(from, to) {
+      const list = db.products.filter((p) => p.category === from);
+      for (const p of list) p.category = to;
+      return list.length;
+    },
+    async logActivity(input) { activity.push({ ...input, id: nextId(activity), at: new Date().toISOString() }); if (activity.length > 20000) activity.splice(0, activity.length - 20000); },
+    async listActivity(limit = 5000) { return activity.slice(-limit).reverse(); },
     async listAccounts() { return accounts.map((a) => ({ ...a, customer: customers.find((c) => c.id === a.customerId)?.name ?? a.customer })); },
     async closeAccount(id, method, ref) {
       const a = accounts.find((x) => x.id === id);
@@ -405,6 +419,10 @@ function neonStore(url: string): Store {
       id serial primary key, username text not null, name text not null, password_hash text not null,
       active boolean not null default true, version int not null default 1, created_at timestamptz not null default now())`);
     await q(`create unique index if not exists staff_username on staff(lower(username))`);
+    await q(`create table if not exists activity_log (
+      id bigserial primary key, at timestamptz not null default now(), actor text not null default '', role text not null default '',
+      kind text not null, action text not null, detail text not null default '', link text not null default '', ip text not null default '')`);
+    await q(`create index if not exists activity_log_at on activity_log(at desc)`);
     await loadSettings();
   });
   const isUnique = (e: unknown) => (e as { code?: string })?.code === "23505";
@@ -664,6 +682,20 @@ function neonStore(url: string): Store {
       if (!r.length) throw new UserError("Staff member not found");
     },
     async deleteStaff(id) { await ready; await q(`delete from staff where id = $1`, [id]); },
+    async renameCategory(from, to) {
+      await ready;
+      const r = await q<{ n: number }>(`with u as (update products set category = $2 where category = $1 returning 1) select count(*)::int n from u`, [from, to]);
+      return r[0]?.n ?? 0;
+    },
+    async logActivity(a) {
+      await ready;
+      await q(`insert into activity_log(actor, role, kind, action, detail, link, ip) values ($1,$2,$3,$4,$5,$6,$7)`, [a.actor, a.role, a.kind, a.action, a.detail, a.link, a.ip]);
+    },
+    async listActivity(limit = 5000) {
+      await ready;
+      const rows = await q<Omit<Activity, "id"> & { id: string }>(`select id::text id, ${iso("at")} at, actor, role, kind, action, detail, link, ip from activity_log order by at desc, id desc limit $1`, [limit]);
+      return rows.map((r) => ({ ...r, id: Number(r.id) }));
+    },
     async listAccounts() {
       await ready;
       const rows = await q<{ id: number; customer_id: number; name: string; opened_at: string; closed_at: string | null; paid_method: string; paid_ref: string }>(

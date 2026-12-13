@@ -40,11 +40,11 @@ function getKey(): Promise<CryptoKey> | null {
   return keyPromise;
 }
 
-export async function createSessionToken(username: string, role: Role = "admin", version = 0): Promise<string> {
+export async function createSessionToken(username: string, role: Role = "admin", version = 0, maxAge = SESSION_MAX_AGE): Promise<string> {
   const key = getKey();
   if (!key) throw new Error("AUTH_SECRET is missing or shorter than 32 characters");
   const now = Math.floor(Date.now() / 1000);
-  const body = b64url(enc.encode(JSON.stringify({ u: username, r: role, v: version, iat: now, exp: now + SESSION_MAX_AGE } satisfies Payload)));
+  const body = b64url(enc.encode(JSON.stringify({ u: username, r: role, v: version, iat: now, exp: now + maxAge } satisfies Payload)));
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await key, enc.encode(body)));
   return `${body}.${b64url(sig)}`;
 }

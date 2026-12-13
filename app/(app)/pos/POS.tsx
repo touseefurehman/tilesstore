@@ -8,6 +8,7 @@ import { Keypad } from "@/components/Keypad";
 import { discounted, type Discount } from "@/lib/discount";
 import { money } from "@/lib/format";
 import { taxLines, type Tax } from "@/lib/tax";
+import { roundCash } from "@/lib/settings";
 import { PAYMENT_METHODS, type PaymentMethod, type Product } from "@/lib/types";
 
 /** A payment in progress on the card machine. */
@@ -19,7 +20,10 @@ type Pad = { id: number; mode: Mode; text: string; fresh: boolean; typed: boolea
 const MODES: [Mode, string][] = [["qty", "Quantity"], ["pct", "% off"], ["price", "Set price"], ["free", "Free"]];
 const ALL = "All";
 
-export function POS({ products, customers, taxes, machine, initial }: { machine: boolean; taxes: Tax[]; products: Product[]; customers: CustomerOption[]; initial?: CustomerOption }) {
+/** What a cashier may do (Settings → Checkout). null for the admin: no limits. */
+export type CashierLimits = { maxPct: number; free: boolean } | null;
+
+export function POS({ products, customers, taxes, machine, initial, rounding, limits }: { machine: boolean; taxes: Tax[]; products: Product[]; customers: CustomerOption[]; initial?: CustomerOption; rounding: boolean; limits: CashierLimits }) {
   const router = useRouter();
   const [cart, setCart] = useState<Record<number, Line>>({});
   const [pad, setPad] = useState<Pad | null>(null);
@@ -48,6 +52,9 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
   const editing = pad && lines.find((l) => l.p.id === pad.id);
   const taxed = taxLines(subtotal, taxes);
   const total = subtotal + taxed.reduce((a, t) => a + t.cents, 0);
+  const due = pay === "cash" && rounding ? roundCash(total) : total; // Canada: cash rounded to 5 cents
+  const modes = limits && !limits.free ? MODES.filter(([m]) => m !== "free") : MODES;
+  const overLimit = limits ? lines.filter((l) => l.paid > 0 && l.p.priceCents > 0 && ((l.p.priceCents - l.unit) / l.p.priceCents) * 100 > limits.maxPct + 0.001) : [];
 
   const update = (id: number, change: Partial<Line>) => setCart((c) => ({ ...c, [id]: { ...c[id], ...change } }));
   const remove = (id: number) => { setCart(({ [id]: _, ...rest }) => rest); setPad((x) => (x?.id === id ? null : x)); };
@@ -208,10 +215,11 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
               <div className="pad">
                 <div className="row between"><b>{editing.p.name}</b><span className="pad-value">{pad.mode === "price" && "$"}{pad.text || (pad.mode === "price" ? (editing.p.priceCents / 100).toFixed(2) : "0")}{pad.mode === "pct" && "%"}{pad.mode === "free" && " free"}</span></div>
                 {pad.note && <small role="status" style={{ color: "var(--bad)" }}>{pad.note}</small>}
+                {limits && limits.maxPct < 100 && (pad.mode === "pct" || pad.mode === "price") && <small className="mute">You can take off up to {limits.maxPct}%. A bigger discount needs the admin.<br /></small>}
                 {pad.mode === "price" && <small className="mute">New price per {editing.p.unit} (normally {money(editing.p.priceCents)}). Clear it to go back to the normal price.</small>}
                 {pad.mode === "free" && <small className="mute">How many of the {editing.qty} are given free (e.g. buy 10, get 1 free: quantity 11, free 1). They come out of stock but aren&apos;t charged, and the invoice shows them as FREE.</small>}
                 <div className="tabs" role="group" aria-label="What to change">
-                  {MODES.map(([m, label]) => <button key={m} type="button" aria-pressed={m === pad.mode} className={m === pad.mode ? "on" : ""} onClick={() => openPad(pad.id, m, editing)}>{label}</button>)}
+                  {modes.map(([m, label]) => <button key={m} type="button" aria-pressed={m === pad.mode} className={m === pad.mode ? "on" : ""} onClick={() => openPad(pad.id, m, editing)}>{label}</button>)}
                 </div>
                 <Keypad onKey={press} decimal={pad.mode !== "qty"} typed={pad.typed} />
               </div>
@@ -227,6 +235,8 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
             <div className="row between"><span>Subtotal</span><span>{money(subtotal)}</span></div>
             {taxed.map((t) => <div key={t.name} className="row between"><span>{t.name} ({t.pct}%)</span><span>{money(t.cents)}</span></div>)}
             <div className="row between" style={{ marginTop: 6 }}><b>Total</b><span className="total">{money(total)}</span></div>
+            {due !== total && <div className="row between mute" style={{ fontSize: 13 }}><span>Cash rounding (no pennies)</span><span>{due > total ? "+" : "−"}{money(Math.abs(due - total))} · collect <b style={{ color: "var(--ink)" }}>{money(due)}</b></span></div>}
+            {overLimit.length > 0 && <p className="badge b-bad" style={{ display: "block", marginTop: 10 }}>Over your {limits!.maxPct}% discount limit: {overLimit.map((l) => l.p.name).join(", ")}. Lower it or ask the admin.</p>}
             {err && <p className="badge b-bad" style={{ display: "block", marginTop: 10 }}>{err}</p>}
             <label style={{ marginTop: 14 }}>Paid by</label>
             <div className="tabs full" role="group" aria-label="Payment method">
@@ -235,7 +245,7 @@ export function POS({ products, customers, taxes, machine, initial }: { machine:
             {machine && pay === "card" && <label className="check" style={{ marginTop: 10 }}><input type="checkbox" checked={manual} onChange={(e) => setManual(e.target.checked)} />Machine link not working: I charged the card by hand</label>}
             {pay === "account" && <p className="hint" style={{ margin: "8px 0 0" }}>{needCustomer ? "Choose the customer above: open-account sales need a customer." : `Added to ${customer.name}'s open-account invoice, paid later. A new invoice starts after the current one is paid.`}</p>}
             {pay !== "cash" && pay !== "account" && !onMachine && <input style={{ marginTop: 8 }} maxLength={100} aria-label="Payment reference" placeholder={pay === "check" ? "Cheque number (optional)" : "Reference number (optional)"} value={payRef} onChange={(e) => setPayRef(e.target.value)} />}
-            <button type="button" className="btn big" disabled={!lines.some((l) => l.qty > 0) || (changed && !signOff.trim()) || needCustomer} onClick={complete}>{busy ? "Please wait…" : onMachine ? `Charge ${money(total)} on machine` : pay === "account" ? `Put on account · ${money(total)}` : `Complete sale · ${money(total)}`}</button>
+            <button type="button" className="btn big" disabled={!lines.some((l) => l.qty > 0) || (changed && !signOff.trim()) || needCustomer || overLimit.length > 0} onClick={complete}>{busy ? "Please wait…" : onMachine ? `Charge ${money(total)} on machine` : pay === "account" ? `Put on account · ${money(total)}` : `Complete sale · ${money(due)}`}</button>
             <div className="row between" style={{ marginTop: 10 }}>
               <small style={{ color: "var(--mute)" }}>{onMachine ? "The sale is saved when the card is approved." : pay === "account" ? "No payment taken now." : "Take the payment first."}</small>
               <button type="button" className="btn ghost sm" onClick={() => { setCart({}); setPad(null); setCustomer(NO_CUSTOMER); setPayRef(""); setSignOff(""); }}>Clear</button>

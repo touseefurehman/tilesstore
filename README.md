@@ -46,6 +46,17 @@ The login above is the **admin**, who sees everything. Cashiers get their own ac
 - Turning an account off or changing its password signs that cashier out everywhere at once.
 - Each sale records who made it; the invoice shows "Served by".
 
+## Settings and activity log
+
+**Settings** is split into sections: business profile, taxes & region, invoices & receipts (plus **Invoice colours**),
+checkout rules (cash rounding to 5¢; cashier discount limit and free items, enforced on the server),
+categories (rename or merge), inventory & supplier defaults (low-stock alert, supplier currency and exchange rate),
+staff & security (auto sign-out time), the activity log, and CSV downloads.
+
+The **activity log** (Settings → Activity log) records every sale, product, stock, supplier-invoice, expense, customer,
+document, staff and settings change, and every sign-in (including failed ones), with who, when and the IP address.
+It cannot be edited from the app. Download it as CSV from the same page.
+
 ## Use Neon (persistent)
 
 1. Create a project at <https://neon.tech> and copy the connection string.

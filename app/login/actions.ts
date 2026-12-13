@@ -1,12 +1,13 @@
 "use server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { authConfigured, clientIp } from "@/lib/auth";
+import { authConfigured, clientIp, currentUser } from "@/lib/auth";
+import { record } from "@/lib/activity";
 import { verifyPassword } from "@/lib/password";
 import { getStore } from "@/lib/store";
 import { canOpen } from "@/lib/access";
 import { clearAttempts, registerAttempt } from "@/lib/rateLimit";
-import { SESSION_COOKIE, SESSION_MAX_AGE, createSessionToken } from "@/lib/session";
+import { SESSION_COOKIE, createSessionToken } from "@/lib/session";
 
 export type LoginState = { error?: string };
 
@@ -28,29 +29,39 @@ export async function login(_: LoginState, form: FormData): Promise<LoginState> 
 
   const ip = await clientIp();
   const gate = await registerAttempt(ip, username);
-  if (!gate.allowed) return { error: `Too many attempts. Try again in ${waitText(gate.retryAfterSec)}.` };
+  if (!gate.allowed) {
+    await record("security", "Sign-in blocked", "too many attempts", "", { username, role: "" });
+    return { error: `Too many attempts. Try again in ${waitText(gate.retryAfterSec)}.` };
+  }
 
   // The admin comes from the server settings; cashiers from the staff list.
   // Always run exactly one (slow) hash check, even for a wrong or disabled user ID, so timing reveals nothing.
   const isAdmin = username === process.env.ADMIN_USERNAME;
   const staff = isAdmin ? null : await getStore().staffLogin(username);
   const passOk = await verifyPassword(password, isAdmin ? process.env.ADMIN_PASSWORD_HASH : staff?.active ? staff.passwordHash : undefined);
-  if (!passOk || (!isAdmin && !staff?.active)) return { error: "Wrong user ID or password." };
+  if (!passOk || (!isAdmin && !staff?.active)) {
+    await record("security", "Failed sign-in", staff && !staff.active ? "account is turned off" : "wrong user ID or password", "", { username, role: "" });
+    return { error: "Wrong user ID or password." };
+  }
 
   await clearAttempts(ip, username);
-  const token = isAdmin ? await createSessionToken(username, "admin") : await createSessionToken(staff!.username, "cashier", staff!.version);
+  const maxAge = Math.min(72, Math.max(1, (await getStore().getSettings()).sessionHours || 12)) * 3600; // Settings → Security
+  const token = isAdmin ? await createSessionToken(username, "admin", 0, maxAge) : await createSessionToken(staff!.username, "cashier", staff!.version, maxAge);
+  await record("security", "Signed in", isAdmin ? "admin" : `cashier ${staff!.name}`, "", { username: isAdmin ? username : staff!.username, role: isAdmin ? "admin" : "cashier" });
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: SESSION_MAX_AGE,
+    maxAge,
   });
   const next = safeNext(form.get("next"));
   redirect(canOpen(isAdmin ? "admin" : "cashier", next.split("?")[0]) ? next : "/");
 }
 
 export async function logout() {
+  const user = await currentUser();
+  if (user) await record("security", "Signed out", "", "", user);
   (await cookies()).delete(SESSION_COOKIE);
   redirect("/login");
 }

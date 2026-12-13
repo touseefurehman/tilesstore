@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { forecast } from "@/lib/analytics";
-import { discountOf, filterCustomers, filterExpenses, filterForecast, filterSales, flat, profitOf } from "@/lib/filters";
+import { discountOf, filterActivity, filterCustomers, filterExpenses, filterForecast, filterSales, flat, profitOf } from "@/lib/filters";
 import { getStore } from "@/lib/store";
 import { PAYMENT_METHODS } from "@/lib/types";
 
@@ -41,6 +41,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ kind
     const [products, sales] = await Promise.all([store.listProducts(), store.listSales()]);
     rows = [["SKU", "Product", "Category", "Unit", "In stock", "Minimum", "Cost", "Price", "Sold per day", "Days left", "Suggested order"],
       ...filterForecast(forecast(sales, products.filter((x) => x.active)), p).map((f) => [f.product.sku, f.product.name, f.product.category, f.product.unit, f.product.stock, f.product.minStock, usd(f.product.costCents), usd(f.product.priceCents), f.perDay.toFixed(2), f.daysLeft === null ? "" : Math.round(f.daysLeft), f.reorderQty])];
+  } else if (kind === "activity") {
+    const at = (iso: string) => new Date(iso).toLocaleString("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+    rows = [["When", "User", "Role", "Type", "Activity", "Details", "IP address"],
+      ...filterActivity(await store.listActivity(20000), p).map((a) => [at(a.at), a.actor, a.role, a.kind, a.action, a.detail, a.ip])];
   } else return new Response("Not found", { status: 404 });
 
   const csv = "﻿" + rows.map((r) => r.map((v) => cell(v, isNumber(v))).join(",")).join("\r\n"); // BOM so Excel reads UTF-8

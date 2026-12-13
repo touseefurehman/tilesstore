@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { currentUser } from "@/lib/auth";
-import { parseCheckout } from "@/lib/checkout";
+import { checkCashierLimits, parseCheckout } from "@/lib/checkout";
 import { cloverStatus } from "@/lib/clover";
 import { getStore, UserError } from "@/lib/store";
 
@@ -11,6 +11,7 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const input = { ...parseCheckout({ ...body, paymentMethod: "card" }), cashier: user.username };
+    await checkCashierLimits(input, user.role);
     if (!(await cloverStatus()).ready) throw new UserError("The card machine isn't set up. See Settings.");
     const priced = await getStore().quote(input);
     if (priced.totalCents !== body.expectedCents) throw new UserError("A price or the tax changed. Reload the page and check the total.");

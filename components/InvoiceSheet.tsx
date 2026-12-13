@@ -3,7 +3,7 @@ import { themeStyle, type InvoiceTheme } from "@/lib/invoiceTheme";
 
 export type InvoiceRow = { qty: number; unit: string; name: string; sku: string; listCents: number; offCents: number; free: boolean; amountCents: number };
 export type InvoiceSheetProps = {
-  biz: { businessName: string; address: string; phone: string; email: string; taxNumber: string; returnPolicy: string; invoiceNote: string };
+  biz: { businessName: string; legalName?: string; address: string; phone: string; email: string; website?: string; taxNumber: string; returnPolicy: string; invoiceNote: string };
   theme: InvoiceTheme;
   soldTo: { name: string; lines: string[] };
   meta: [string, React.ReactNode][];
@@ -13,6 +13,7 @@ export type InvoiceSheetProps = {
   taxes: { name: string; pct: number; cents: number }[];
   totalLabel: string;
   totalCents: number;
+  after?: [string, string][]; // rows under the total, e.g. cash rounding
   children?: React.ReactNode; // shown under the thank-you line, on screen only
 };
 
@@ -21,14 +22,15 @@ const Rich = ({ text }: { text: string }) => <>{text.split("**").map((t, i) => (
 const amount = (cents: number) => (cents / 100).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** The printed customer invoice. Used by the invoice page and by the live preview in Settings → Invoice colours. */
-export function InvoiceSheet({ biz, theme, soldTo, meta, rows, subtotalCents, savedCents, taxes, totalLabel, totalCents, children }: InvoiceSheetProps) {
+export function InvoiceSheet({ biz, theme, soldTo, meta, rows, subtotalCents, savedCents, taxes, totalLabel, totalCents, after = [], children }: InvoiceSheetProps) {
   const policy = biz.returnPolicy.split("\n").filter((l) => l.trim());
   return (
     <div className="invoice inv" style={themeStyle(theme)}>
       <div className="inv-band"><span className="inv-name">{biz.businessName}</span><span className="inv-word">INVOICE</span></div>
       <div className="inv-biz">
+        {biz.legalName && biz.legalName !== biz.businessName && <div>{biz.legalName}</div>}
         {biz.address && <div style={{ whiteSpace: "pre-line" }}>{biz.address}</div>}
-        <div>{[biz.phone, biz.email].filter(Boolean).join(" · ")}</div>
+        <div>{[biz.phone, biz.email, biz.website].filter(Boolean).join(" · ")}</div>
         {biz.taxNumber && <div>GST No. {biz.taxNumber}</div>}
       </div>
 
@@ -67,6 +69,7 @@ export function InvoiceSheet({ biz, theme, soldTo, meta, rows, subtotalCents, sa
             {savedCents > 0 && <tr><th>DISCOUNT</th><td>−{amount(savedCents)}</td></tr>}
             {taxes.map((t) => <tr key={t.name}><th>{t.name.toUpperCase()} ({t.pct}%)</th><td>{amount(t.cents)}</td></tr>)}
             <tr className="inv-total"><th>{totalLabel}</th><td>{money(totalCents)}</td></tr>
+            {after.map(([k, v]) => <tr key={k} className="inv-after"><th>{k}</th><td>{v}</td></tr>)}
           </tbody>
         </table>
       </div>
