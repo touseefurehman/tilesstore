@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireAdmin } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 import { cloverStatus } from "@/lib/clover";
@@ -22,7 +23,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
       <div className="grid g2" style={{ alignItems: "start" }}>
         <ActionForm action={saveSettings} submit="Save settings" className="card">
           <h2>Business details</h2>
-          <p className="hint">Printed at the top of every invoice.</p>
+          <p className="hint">Printed at the top of every invoice. <Link href="/settings/invoice" style={{ color: "var(--brand)", fontWeight: 600 }}>Change invoice colours →</Link></p>
           <label htmlFor="s-name">Business name</label><input id="s-name" name="businessName" required maxLength={120} defaultValue={s.businessName} />
           <label htmlFor="s-address">Address</label><textarea id="s-address" name="address" rows={2} maxLength={500} defaultValue={s.address} />
           <div className="grid g2">

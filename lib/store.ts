@@ -6,6 +6,7 @@ import type { Staff, StaffLogin, Account, CardPayment, CardStatus, Priced, Check
 import { WALK_IN } from "./types";
 import { taxLines, type Tax } from "./tax";
 import { DEFAULT_SETTINGS, validTimezone, type Settings } from "./settings";
+import { cleanTheme } from "./invoiceTheme";
 
 export interface Store {
   getSettings(): Promise<Settings>;
@@ -99,6 +100,7 @@ const FOLDER_NOT_EMPTY = "Only empty folders can be deleted. Move or delete what
 /** Makes dates on the server follow the store's own clock instead of the host's (UTC on Vercel). */
 function applyTimezone(s: Settings) {
   if (validTimezone(s.timezone) && process.env.TZ !== s.timezone) process.env.TZ = s.timezone;
+  s.invoiceTheme = cleanTheme(s.invoiceTheme);
   return s;
 }
 

@@ -1,5 +1,6 @@
 "use server";
 import { revalidatePath } from "next/cache";
+import { cleanTheme } from "@/lib/invoiceTheme";
 import { redirect } from "next/navigation";
 import { bestSellers, type BestSeller } from "@/lib/analytics";
 import { parseCheckout } from "@/lib/checkout";
@@ -433,6 +434,14 @@ export async function saveSettings(_: FormState, f: FormData): Promise<FormState
     });
     refresh();
     return { ok: "Settings saved." };
+  });
+}
+
+export async function saveInvoiceTheme(input: unknown): Promise<FormState> {
+  return guarded(async () => {
+    await getStore().saveSettings({ invoiceTheme: cleanTheme(input) });
+    refresh();
+    return { ok: "Invoice colours saved." };
   });
 }
 
