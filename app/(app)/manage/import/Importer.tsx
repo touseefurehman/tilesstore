@@ -1,10 +1,11 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { savePurchase, scanSupplierInvoice, type PurchaseLine } from "@/app/actions";
+import { savePurchase, type PurchaseLine } from "@/app/actions";
+import { readInvoiceText, type ReadInvoice } from "@/lib/invoiceText";
+import { readPdf } from "@/lib/pdfText";
 import { closest } from "@/lib/match";
 import { money } from "@/lib/format";
-import type { ReadInvoice } from "@/lib/reader";
 import type { Product } from "@/lib/types";
 
 type NewProduct = NonNullable<PurchaseLine["newProduct"]>;
@@ -38,7 +39,7 @@ function landed(rows: Row[], head: Head) {
   });
 }
 
-export function Importer({ products, lists, ready }: { products: Product[]; lists: { categories: string[]; subcategories: string[]; suppliers: string[] }; ready: boolean }) {
+export function Importer({ products, lists, buyer }: { products: Product[]; lists: { categories: string[]; subcategories: string[]; suppliers: string[] }; buyer: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -63,13 +64,16 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
   async function onFile(file: File | undefined) {
     if (!file) return;
     setErr(""); setOk(""); setBusy(true);
-    const f = new FormData();
-    f.set("file", file);
-    try {
-      const r = await scanSupplierInvoice(f);
-      if (r.data) load(r.data); else setErr(r.error ?? "The invoice could not be read.");
-    } catch { setErr("No reply from the server. Try again."); }
+    const r = await readPdf(file, (pages) => readInvoiceText(pages, buyer));
     setBusy(false);
+    if (!r.data) return setErr(r.error ?? "The invoice could not be read.");
+    if (!r.data.lines.length) {
+      load(r.data);
+      addBlank();
+      return setErr("No product lines were recognised on this invoice (a line needs quantity × price = amount). The details found are filled in: add the lines by hand.");
+    }
+    load(r.data);
+    setOk(`Read ${r.data.lines.length} line${r.data.lines.length === 1 ? "" : "s"} from ${file.name}. Check every line against the invoice before saving.`);
   }
 
   const set = (i: number, change: Partial<Row>) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...change } : r)));
@@ -115,9 +119,9 @@ export function Importer({ products, lists, ready }: { products: Product[]; list
     <div className="form-wide">
       <div className="card" style={{ marginBottom: 16 }}>
         <h2>1. Upload the invoice</h2>
-        {!ready && <div className="note" style={{ marginBottom: 10 }}>Automatic reading needs an <code>ANTHROPIC_API_KEY</code> in the server settings. You can still enter the lines by hand below.</div>}
-        <input type="file" accept="application/pdf,image/png,image/jpeg,image/webp" disabled={busy || !ready} onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
-        {busy && !rows.length && <p className="note" style={{ marginTop: 10 }}>Reading the invoice… this can take up to a minute for long invoices.</p>}
+        <input type="file" accept="application/pdf" disabled={busy} onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
+        <p className="hint" style={{ margin: "8px 0 0" }}>PDF invoices made by a computer are read on this device: nothing is uploaded. Scans and photos have no text in them, so enter their lines by hand.</p>
+        {busy && !rows.length && <p className="note" style={{ marginTop: 10 }}>Reading the invoice…</p>}
         {!rows.length && <button type="button" className="btn ghost sm" style={{ marginTop: 10 }} onClick={addBlank}>Or enter lines by hand</button>}
       </div>
       {ok && <div className="msg ok" role="status">{ok}</div>}

@@ -9,7 +9,6 @@ import { getStore, UserError } from "@/lib/store";
 import { PROVINCES } from "@/lib/tax";
 import { validTimezone } from "@/lib/settings";
 import { WALK_IN, type CheckoutInput, type CustomerInput, type ExpenseInput, type ProductInput } from "@/lib/types";
-import { readInvoice, readReceipt, type ReadInvoice, type ReadReceipt } from "@/lib/reader";
 
 export type FormState = { error?: string; ok?: string };
 
@@ -251,32 +250,6 @@ export async function closeAccount(_: FormState, f: FormData): Promise<FormState
 }
 
 /* ------------------------------ supplier invoices ------------------------------ */
-const MAX_UPLOAD = 4 * 1024 * 1024;
-const fileOf = (f: FormData) => {
-  const file = f.get("file");
-  if (!(file instanceof File) || !file.size) throw new Invalid("Choose a file.");
-  if (file.size > MAX_UPLOAD) throw new Invalid("The file is too big (4 MB at most).");
-  return file;
-};
-
-export async function scanSupplierInvoice(f: FormData): Promise<{ error?: string; data?: ReadInvoice }> {
-  let data: ReadInvoice | undefined;
-  const r = await guarded(async () => {
-    const file = fileOf(f);
-    data = await readInvoice(Buffer.from(await file.arrayBuffer()).toString("base64"), file.type);
-  });
-  return r.error ? { error: r.error } : { data };
-}
-
-export async function scanReceipt(f: FormData): Promise<{ error?: string; data?: ReadReceipt }> {
-  let data: ReadReceipt | undefined;
-  const r = await guarded(async () => {
-    const file = fileOf(f);
-    data = await readReceipt(Buffer.from(await file.arrayBuffer()).toString("base64"), file.type);
-  });
-  return r.error ? { error: r.error } : { data };
-}
-
 export type PurchaseLine = {
   productId: number | null;
   newProduct?: { name: string; sku: string; category: string; subcategory: string; unit: string; priceCents: number; minStock: number };
@@ -335,6 +308,7 @@ export async function savePurchase(input: { supplier: string; date: string; invo
 }
 
 /* ------------------------------ documents ------------------------------ */
+const MAX_UPLOAD = 4 * 1024 * 1024;
 const folderId = (v: FormDataEntryValue | null) => (v === null || v === "" ? null : id(v));
 
 export async function uploadDocs(_: FormState, f: FormData): Promise<FormState> {

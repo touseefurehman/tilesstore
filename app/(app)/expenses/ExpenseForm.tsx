@@ -2,10 +2,12 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { saveExpense, scanReceipt } from "@/app/actions";
+import { saveExpense } from "@/app/actions";
+import { readReceiptText } from "@/lib/invoiceText";
+import { readPdf } from "@/lib/pdfText";
 import { EXPENSE_CATEGORIES, type Product } from "@/lib/types";
 
-export function ExpenseForm({ products, defaultProduct, defaultQty, canRead }: { products: Product[]; defaultProduct?: number; defaultQty?: number; canRead: boolean }) {
+export function ExpenseForm({ products, defaultProduct, defaultQty, buyer }: { products: Product[]; defaultProduct?: number; defaultQty?: number; buyer: string }) {
   const router = useRouter();
   const p0 = products.find((p) => p.id === defaultProduct);
   const [kind, setKind] = useState<"inventory" | "operating">(p0 ? "inventory" : "operating");
@@ -24,9 +26,7 @@ export function ExpenseForm({ products, defaultProduct, defaultQty, canRead }: {
     const f = input.files?.[0];
     if (!f) return;
     setScanning(true); setScanMsg(null);
-    const fd = new FormData();
-    fd.set("file", f);
-    const r = await scanReceipt(fd);
+    const r = await readPdf(f, (pages) => readReceiptText(pages, buyer));
     setScanning(false);
     input.value = "";
     if (!r.data) { setScanMsg({ ok: false, text: r.error ?? "The document could not be read." }); return; }
@@ -34,10 +34,8 @@ export function ExpenseForm({ products, defaultProduct, defaultQty, canRead }: {
     if (d.vendor) setVendor(d.vendor);
     if (d.date) setDate(d.date);
     if (d.totalCents) setAmount((d.totalCents / 100).toFixed(2));
-    setKind(d.kind);
-    if (d.kind === "operating") setCategory(d.category);
-    if (d.description) setDescription(d.description);
-    setScanMsg({ ok: true, text: `Read "${f.name}". Check the fields below, then save.` });
+    const found = [d.vendor && "vendor", d.date && "date", d.totalCents && "total"].filter(Boolean);
+    setScanMsg(found.length ? { ok: true, text: `Filled in the ${found.join(", ")} from "${f.name}". Check them, choose the category, then save.` } : { ok: false, text: "Nothing could be found in that PDF. Type the details in." });
   }
 
   async function submit(e: React.FormEvent) {
@@ -51,17 +49,13 @@ export function ExpenseForm({ products, defaultProduct, defaultQty, canRead }: {
   return (
     <form className="card" onSubmit={submit}>
       <h2>Add expense</h2>
-      {canRead ? (
-        <>
-          <label>Receipt or bill (photo or PDF)</label>
-          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" disabled={scanning} onChange={(e) => onFile(e.currentTarget)} />
+      <>
+          <label>Receipt or bill (PDF, optional)</label>
+          <input type="file" accept="application/pdf" disabled={scanning} onChange={(e) => onFile(e.currentTarget)} />
           {scanning && <p className="note" style={{ margin: "8px 0" }}>Reading document…</p>}
           {scanMsg && <div className={`msg ${scanMsg.ok ? "ok" : "err"}`} style={{ margin: "8px 0" }}>{scanMsg.text}</div>}
           <p style={{ fontSize: 12, color: "var(--mute)", margin: "4px 0 12px" }}>For a supplier invoice with several products, use <Link href="/manage/import"><u>Read supplier invoice</u></Link> so each line adds to stock.</p>
-        </>
-      ) : (
-        <p style={{ fontSize: 12, color: "var(--mute)", margin: "0 0 12px" }}>Reading receipts automatically needs an <code>ANTHROPIC_API_KEY</code> in the server settings.</p>
-      )}
+      </>
       <div className="grid g2">
         <div><label>Type</label><select value={kind} onChange={(e) => setKind(e.target.value as "inventory" | "operating")}><option value="operating">Operating expense</option><option value="inventory">Inventory purchase</option></select></div>
         <div><label>Date</label><input type="date" required value={date} onChange={(e) => setDate(e.target.value)} /></div>
