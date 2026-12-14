@@ -7,6 +7,7 @@ import { dateRange, filterSales, flat, rangeLabel } from "@/lib/filters";
 import { PAYMENT_METHODS } from "@/lib/types";
 import { money0, num, MONTHS, plural } from "@/lib/format";
 import { ComboChart } from "@/components/Charts";
+import { getPastRevenue } from "@/lib/pastRevenue";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const sp = flat(await searchParams);
   const period: Period = sp.period === "quarterly" || sp.period === "yearly" ? sp.period : "monthly";
   const store = getStore();
-  const [everything, rawSales, customers] = await Promise.all([store.listProducts(), store.listSales(), store.listCustomers()]);
+  const [everything, rawSales, customers, past] = await Promise.all([store.listProducts(), store.listSales(), store.listCustomers(), getPastRevenue()]);
   // category / product filters narrow the lines inside each sale, so every figure below follows them
   const products = everything.filter((p) => (!sp.cat || p.category === sp.cat) && (!sp.product || p.id === +sp.product));
   const ids = new Set(products.map((p) => p.id));
@@ -32,9 +33,13 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const best = [...window].sort((a, b) => b.units - a.units).slice(0, 5);
   const slow = [...window].filter((s) => s.product.stock > 0).sort((a, b) => a.revenue - b.revenue).slice(0, 5);
   const profit = [...window].sort((a, b) => b.profit - a.profit).slice(0, 5);
-  const y = yoy(sales, now);
-  const colors = ["#a39d8f", "#2b6cb0", "#820019"];
-  const yoySeries = y.years.map((yr, i) => ({ name: String(yr), color: colors[i], values: y.data[yr] }));
+  // typed-in past totals are whole-store figures, so they only apply when nothing narrows the sales
+  const filtered = !!(sp.cat || sp.product || sp.customer || sp.pay);
+  const y = yoy(sales, now, filtered ? {} : past);
+  const colors = ["#820019", "#2b6cb0", "#a39d8f", "#c98a2b", "#4f8a63", "#7a5ea8"]; // newest year first
+  const yoySeries = y.years.map((yr, i) => ({ name: String(yr), color: colors[y.years.length - 1 - i], values: y.data[yr] }));
+  const thisYear = yoySeries[yoySeries.length - 1];
+  const hasPast = Object.keys(past).length > 0;
   const winLabel = picked ? rangeLabel(sp) : period === "yearly" ? "last 12 months" : period === "quarterly" ? "last 6 months" : "last 3 months";
   const pct = (a: number, b: number) => (b ? `${a >= b ? "▲" : "▼"} ${Math.abs(((a - b) / b) * 100).toFixed(0)}%` : "");
 
@@ -75,8 +80,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
 
       <div className="card" style={{ marginTop: 16 }}>
         <h2>Month-by-month comparison across years (revenue)</h2>
-        <ComboChart labels={MONTHS} bars={[{ ...yoySeries[2], name: `${yoySeries[2].name} (bars)`, color: "#e9b79c" }]} lines={yoySeries} series={yoySeries} />
-        <p style={{ color: "var(--mute)", fontSize: 13, margin: "8px 0 0" }}>Current month is partial. Compare seasons (e.g. the summer outdoor-paver peak) year over year.</p>
+        <ComboChart labels={MONTHS} bars={[{ ...thisYear, name: `${thisYear.name} (bars)`, color: "#e9b79c" }]} lines={yoySeries} series={yoySeries} />
+        <p style={{ color: "var(--mute)", fontSize: 13, margin: "8px 0 0" }}>
+          Current month is partial. Compare seasons (e.g. the summer outdoor-paver peak) year over year.{" "}
+          {filtered && hasPast ? "Past monthly totals you entered are left out while a category, product, customer or payment filter is on. " : ""}
+          <Link href="/settings/past-revenue" style={{ color: "var(--brand)" }}>{hasPast ? "Edit past monthly revenue" : "Add revenue from before you used this app"} →</Link>
+        </p>
       </div>
 
       <div className="card table-card" style={{ marginTop: 16 }}>

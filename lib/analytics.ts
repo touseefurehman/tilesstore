@@ -61,16 +61,25 @@ export function productStats(sales: Sale[], products: Product[], from: number, t
   return out;
 }
 
-/** Revenue per calendar month for the last 3 years (for year-over-year comparison). */
-export function yoy(sales: Sale[], now = new Date()) {
-  const years = [now.getFullYear() - 2, now.getFullYear() - 1, now.getFullYear()];
-  const data: Record<number, number[]> = Object.fromEntries(years.map((y) => [y, Array(12).fill(0)]));
+/**
+ * Revenue per calendar month for year-over-year comparison: every year with any revenue (at most the
+ * latest `maxYears`), always including this year and the two before it.
+ * `past` holds totals typed in for months before the app was used: where a month has one, it replaces
+ * that month's recorded sales (it is the full total), so nothing is counted twice.
+ */
+export function yoy(sales: Sale[], now = new Date(), past: Record<string, (number | null)[]> = {}, maxYears = 6) {
+  const data: Record<number, number[]> = {};
+  const row = (y: number) => (data[y] ??= Array(12).fill(0));
   for (const s of sales) {
     const d = new Date(s.createdAt);
-    const row = data[d.getFullYear()];
-    if (!row) continue;
-    row[d.getMonth()] += s.items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);
+    row(d.getFullYear())[d.getMonth()] += s.items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0);
   }
+  for (const [y, months] of Object.entries(past)) months.forEach((v, m) => { if (v !== null) row(+y)[m] = v; });
+  const cur = now.getFullYear();
+  for (const y of [cur - 2, cur - 1, cur]) row(y);
+  const years = Object.keys(data).map(Number)
+    .filter((y) => y <= cur && (y >= cur - 2 || data[y].some((v) => v > 0)))
+    .sort((a, b) => a - b).slice(-maxYears);
   return { years, data };
 }
 

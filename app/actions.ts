@@ -1,6 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { cleanTheme } from "@/lib/invoiceTheme";
+import { cleanPastRevenue, getPastRevenue, setPastRevenue } from "@/lib/pastRevenue";
 import { redirect } from "next/navigation";
 import { bestSellers, type BestSeller } from "@/lib/analytics";
 import { checkCashierLimits, parseCheckout } from "@/lib/checkout";
@@ -593,6 +594,20 @@ export async function saveInvoiceTheme(input: unknown): Promise<FormState> {
     refresh();
     await record("settings", "Invoice colours changed", "", "/settings/invoice");
     return { ok: "Invoice colours saved." };
+  });
+}
+
+/** Saves the monthly revenue typed in for months before the app was used (Reports > year-over-year chart). */
+export async function savePastRevenue(input: unknown): Promise<FormState> {
+  return guarded(async () => {
+    const data = cleanPastRevenue(input);
+    const before = await getPastRevenue();
+    if (JSON.stringify(before) === JSON.stringify(data)) return { ok: "No changes to save." };
+    await setPastRevenue(data);
+    refresh();
+    const years = Object.keys(data);
+    await record("settings", "Past monthly revenue changed", years.length ? `years entered: ${years.join(", ")}` : "all cleared", "/settings/past-revenue");
+    return { ok: "Saved. The year-over-year chart on Reports now includes these figures." };
   });
 }
 

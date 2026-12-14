@@ -8,6 +8,7 @@ import { ACTIVITY_KINDS } from "@/lib/activity";
 import { INVOICE_PRESETS } from "@/lib/invoiceTheme";
 import { SUPPLIER_CURRENCIES } from "@/lib/settings";
 import { num } from "@/lib/format";
+import { getPastRevenue } from "@/lib/pastRevenue";
 import { TaxFields } from "./TaxFields";
 import { CategoryRow, SettingsNav, Switch, type NavGroup } from "./SettingsBits";
 
@@ -18,7 +19,7 @@ const GROUPS: NavGroup[] = [
   { title: "Selling", items: [{ id: "invoices", label: "Invoices & receipts", hint: "return policy message colours sku served" }, { id: "checkout", label: "Checkout", hint: "cash rounding discount limit free items cashier" }, { id: "card", label: "Card machine", hint: "clover terminal payments" }] },
   { title: "Products", items: [{ id: "categories", label: "Categories", hint: "rename merge remove sales page" }, { id: "inventory", label: "Inventory & suppliers", hint: "low stock alert currency usd exchange rate" }] },
   { title: "Team", items: [{ id: "security", label: "Staff & security", hint: "cashier accounts sign out session password" }, { id: "activity", label: "Activity log", hint: "audit history who changed" }] },
-  { title: "Data", items: [{ id: "data", label: "Data & backups", hint: "export csv download sample delete" }] },
+  { title: "Data", items: [{ id: "past", label: "Past revenue", hint: "history monthly totals before app 2023 2024 2025 year over year chart" }, { id: "data", label: "Data & backups", hint: "export csv download sample delete" }] },
 ];
 
 const Section = ({ id, title, text, children, side }: { id: string; title: string; text: string; children: React.ReactNode; side?: React.ReactNode }) => (
@@ -36,7 +37,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
   await requireAdmin(); // cashiers never reach this page (proxy.ts sends them home); checked here too
   const { clover: cloverMsg } = await searchParams;
   const store = getStore();
-  const [s, clover, products, staff, recent] = await Promise.all([store.getSettings(), cloverStatus(), store.listProducts(), store.listStaff(), store.listActivity(6)]);
+  const [s, clover, products, staff, recent, past] = await Promise.all([store.getSettings(), cloverStatus(), store.listProducts(), store.listStaff(), store.listActivity(6), getPastRevenue()]);
+  const pastYears = Object.keys(past);
   const counts = s.live ? null : await Promise.all([store.listSales(), store.listCustomers(), store.listExpenses()]);
 
   const cats = new Map<string, { total: number; active: number }>();
@@ -182,6 +184,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
               </ul>
             ) : <p className="mute" style={{ margin: 0 }}>Nothing recorded yet. Sales, changes and sign-ins appear here from now on.</p>}
             <p className="hint" style={{ margin: "10px 0 0" }}>Covers {Object.values(ACTIVITY_KINDS).join(", ").toLowerCase()}.</p>
+          </Section>
+
+          <Section id="past" title="Past revenue" text="Monthly revenue from before you used this app, so Reports can compare this year with earlier years."
+            side={<Link className="btn ghost sm" href="/settings/past-revenue">{pastYears.length ? "Edit past revenue" : "Enter past revenue"}</Link>}>
+            <p className="mute" style={{ margin: 0 }}>{pastYears.length ? `Entered for ${pastYears.join(", ")}.` : "Nothing entered yet. The year-over-year chart only shows sales made in the app."}</p>
           </Section>
 
           <Section id="data" title="Data & backups" text="Download your records as spreadsheets (CSV, opens in Excel or Google Sheets). Your database is kept safe online; these are extra copies.">

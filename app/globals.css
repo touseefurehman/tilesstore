@@ -293,3 +293,10 @@ div.member-head{cursor:default}
 .member-chev{font-size:12.5px;color:var(--mute);font-weight:600;white-space:nowrap}.member[open] .member-chev{color:var(--brand)}
 .manage{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}.manage .tabs{margin-bottom:14px;flex-wrap:wrap}
 @media(max-width:620px){.member-head{flex-wrap:wrap}.member-chev{display:none}.role-pick{grid-template-columns:1fr}}
+/* past monthly revenue grid */
+.past-rev th,.past-rev td{padding:4px 2px}
+.past-rev th[scope=row]{text-align:left;padding-right:8px}
+.past-rev input{min-width:60px;padding:6px 5px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+.past-rev input:disabled{background:var(--soft);border-color:transparent}
+.past-rev td.r{white-space:nowrap;padding-left:10px}
+.past-rev-wrap{overflow-x:auto}
